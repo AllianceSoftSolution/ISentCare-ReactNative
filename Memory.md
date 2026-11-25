@@ -43,7 +43,28 @@
 - Kept production punch-in windows on UTC and enabled the newer local-time and missed-shift login messaging only in development; restored the pre-existing account-block behavior for any punch-in outside the scheduled window.
 - Verified with `npx tsc --noEmit` and `npx expo lint`.
 
+## Persistent ops context (ALWAYS keep stored / updated)
 
+User directive: **always keep the context stored.** Update this section and the agent store `project-context.md` whenever accounts, build commands, UDIDs, document/open behavior, icons, or API base URLs change. Do not rely on chat history alone.
+
+- Expo/EAS owner account: `this.is.aeman` (project `isentcare_android`).
+- Live API: `https://isentcare.com` via `EXPO_PUBLIC_API_BASE_URL` in `eas.json` preview/production.
+- Android APK (internal preview):
+  `npx eas-cli@latest build --platform android --profile preview --non-interactive`
+- iOS internal install (ad hoc, registered devices only):
+  `npx eas-cli@latest build --platform ios --profile preview`
+- iOS simulator:
+  `npx eas-cli@latest build --platform ios --profile ios-simulator`
+- Add iPhone UDID (exact format, keep hyphens if present), then rebuild iOS:
+  `npx eas-cli@latest device:create`
+- Internal iOS builds do **not** appear in App Store Connect/TestFlight until `eas submit`.
+- Client install: send Expo build install link (Safari on registered device); raw IPA is a poor client path.
+- Documents open via JWT download endpoints `/professional/api/.../download/` then view (Android Intent / iOS in-app viewer). Show BusyOverlay and block duplicate taps while opening.
+- Secure-file backend must pass request context when minting `/files/secure/` URLs; never fall back to raw S3 links for mobile.
+- Android adaptive icon should stay whitish: `adaptiveIcon.backgroundColor` `#FFFFFF` + white/transparent icon assets (not black corners).
+- EAS GraphQL may fail with `getaddrinfo ENOTFOUND api.expo.dev` — retry the same build command when DNS recovers.
+- Agent-store mirror: `AgentStores/.../e77cff9d-a5bd-4bf6-9d21-33dde3157fd3/files/project-context.md`
+- Latest Android preview APK (finished): https://expo.dev/accounts/this.is.aeman/projects/isentcare_android/builds/dfd53300-b897-4418-b43d-50820a82ed83
 
 <!-- 
 ________________________

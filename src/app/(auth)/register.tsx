@@ -29,6 +29,7 @@ import {
   normalizeApiDate,
   RegistrationStepper,
 } from '@/components/ui/RegistrationFields';
+import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import type { SelectedUpload } from '@/utils/upload';
 import {
   formatPhoneNumber,
@@ -482,8 +483,27 @@ export default function RegisterScreen() {
     textColor: colors.text,
   };
 
+  const headerTitle = step === 0 ? 'Job Type' : 'Personal Information';
+  const onHeaderBack = () => {
+    if (step > 0) {
+      if (formLocked) {
+        setError('Your account is already created. Enter the verification code to continue.');
+        return;
+      }
+      setError(null);
+      setStep(0);
+      return;
+    }
+    if (router.canGoBack()) {
+      router.back();
+      return;
+    }
+    router.replace('/(auth)/get-started');
+  };
+
   return (
-    <SafeAreaView style={[styles.safeArea, { backgroundColor: colors.background }]}>
+    <SafeAreaView style={[styles.safeArea, { backgroundColor: colors.background }]} edges={['left', 'right', 'bottom']}>
+      <ScreenHeader title={headerTitle} onBack={onHeaderBack} />
       <KeyboardAvoidingView
         style={styles.keyboardAvoiding}
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
@@ -491,7 +511,6 @@ export default function RegisterScreen() {
         contentContainerStyle={styles.container}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}>
-        <Text style={styles.title}>{step === 0 ? 'Job Type' : 'Personal Information'}</Text>
         <RegistrationStepper activeStep={step === 0 ? 1 : 2} />
         {error ? <Text style={styles.error}>{error}</Text> : null}
 
@@ -716,7 +735,6 @@ const styles = StyleSheet.create({
   safeArea: { flex: 1 },
   keyboardAvoiding: { flex: 1 },
   container: { width: '100%', maxWidth: 720, alignSelf: 'center', padding: 20, gap: Spacing.two },
-  title: { fontSize: 24, color: FORM_PRIMARY, fontWeight: '700', textAlign: 'center' },
   form: { gap: Spacing.two },
   sectionTitle: { fontSize: 15, fontWeight: '700', color: '#344054', marginTop: Spacing.two },
   interest: { minHeight: 50, flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderWidth: 1, borderColor: '#d8e0e8', borderRadius: 10 },

@@ -2382,6 +2382,17 @@ export default function OnboardingScreen() {
   };
 
   const goToPreviousSection = async () => {
+    if (sectionIndex <= 0) {
+      Alert.alert(
+        'Leave onboarding?',
+        'Your progress will be saved. You can sign in again to continue where you left off.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Leave', onPress: () => void saveAndContinueLater() },
+        ],
+      );
+      return;
+    }
     const previousIndex = Math.max(sectionIndex - 1, 0);
     setError(null);
     try {
@@ -2447,16 +2458,15 @@ export default function OnboardingScreen() {
         )}
         {!catalogLoading && !catalogError && draftLoaded ? (
           <View style={styles.navigationButtons}>
-            {sectionIndex > 0 ? (
-              <Pressable
-                accessibilityRole="button"
-                style={[styles.secondaryButton, styles.navigationButton, (loading || submitting) && styles.disabled]}
-                onPress={() => void goToPreviousSection()}
-                disabled={loading || submitting}>
-                <MaterialIcons name="arrow-back" size={18} color={FORM_PRIMARY} />
-                <Text style={styles.secondaryButtonText}>Back</Text>
-              </Pressable>
-            ) : <View style={styles.navigationButtonSpacer} />}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={sectionIndex > 0 ? 'Go to previous section' : 'Leave onboarding'}
+              style={[styles.secondaryButton, styles.navigationButton, (loading || submitting) && styles.disabled]}
+              onPress={() => void goToPreviousSection()}
+              disabled={loading || submitting}>
+              <MaterialIcons name="arrow-back" size={18} color={FORM_PRIMARY} />
+              <Text style={styles.secondaryButtonText}>Back</Text>
+            </Pressable>
             <Pressable
               accessibilityRole="button"
               style={[
@@ -2632,7 +2642,6 @@ const styles = StyleSheet.create({
   navigationButton: { flex: 1, paddingHorizontal: 6, marginTop: 0, minHeight: 44 },
   saveNavigationButton: { flex: 1.35 },
   nextButton: { flex: 0, minWidth: 92, minHeight: 44, paddingHorizontal: Spacing.two, paddingVertical: Spacing.two },
-  navigationButtonSpacer: { flex: 1 },
   secondaryButton: {
     minHeight: 44,
     flexDirection: 'row',
