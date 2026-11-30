@@ -1,5 +1,9 @@
 # Memory
 
+## Git workflow (required)
+- Commit and push on **`AemanNisar`** if available; otherwise **`Aeman`** (this repo’s usual branch).
+- Then merge into **`main`** and push `main`. Do not ship commits only on `main`.
+
 ## Tasks Completed
 
 - Read AGENTS.md and aligned project with modular folder structure.
@@ -65,6 +69,8 @@ User directive: **always keep the context stored.** Update this section and the 
 - EAS GraphQL may fail with `getaddrinfo ENOTFOUND api.expo.dev` — retry the same build command when DNS recovers.
 - Agent-store mirror: `AgentStores/.../e77cff9d-a5bd-4bf6-9d21-33dde3157fd3/files/project-context.md`
 - Latest Android preview APK (finished): https://expo.dev/accounts/this.is.aeman/projects/isentcare_android/builds/dfd53300-b897-4418-b43d-50820a82ed83
+- Registration is 3 steps on mobile + website: (1) Create Account — email, phone, password + OTP; (2) Personal Information — rest of profile, no credential repeat; (3) Employment onboarding. APIs: `POST /users/register_account/`, OTP verify, then `POST /users/complete_registration/`. Gate via `Professional.registration_profile_completed` (migration `0103`). Session status `needsProfile` opens step 2.
+- Professionals may hold only one license (expiry tracked). No “Add another license” in onboarding; settings Add license only when none exists. API rejects a second create.
 
 <!-- 
 ________________________

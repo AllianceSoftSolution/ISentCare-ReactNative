@@ -27,8 +27,23 @@ export function OptionPickerModal({
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <View style={styles.overlay}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Dismiss"
+          style={StyleSheet.absoluteFill}
+          onPress={onClose}
+        />
         <View style={styles.content}>
-          <Text style={styles.title}>{title}</Text>
+          <View style={styles.header}>
+            <Text style={styles.title}>{title}</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Close"
+              hitSlop={8}
+              onPress={onClose}>
+              <MaterialIcons name="close" size={22} color="#667085" />
+            </Pressable>
+          </View>
           <ScrollView style={styles.list}>
             {options.map((option) => {
               const selected = selectedIds?.includes(option.id) ?? false;
@@ -39,15 +54,12 @@ export function OptionPickerModal({
                   style={styles.row}
                   onPress={() => onSelect(option)}>
                   <Text style={styles.rowText}>{option.name}</Text>
-                  {multi ? (
-                    <MaterialIcons
-                      name={selected ? 'check-box' : 'check-box-outline-blank'}
-                      size={21}
-                      color={FORM_PRIMARY}
-                    />
-                  ) : selected ? (
-                    <MaterialIcons name="check" size={21} color={FORM_PRIMARY} />
-                  ) : null}
+                  <MaterialIcons
+                    name={selected ? 'check-box' : 'check-box-outline-blank'}
+                    size={21}
+                    color={FORM_PRIMARY}
+                    style={styles.checkIcon}
+                  />
                 </Pressable>
               );
             })}
@@ -75,7 +87,13 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 18,
     backgroundColor: '#fff',
   },
-  title: { color: '#263341', fontSize: 17, fontWeight: '700' },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  title: { flex: 1, color: '#263341', fontSize: 17, fontWeight: '700' },
   list: { maxHeight: 360 },
   row: {
     minHeight: 48,
@@ -85,7 +103,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: '#e7edf3',
   },
-  rowText: { flex: 1, color: '#344054', fontSize: 15 },
+  rowText: { flex: 1, flexShrink: 1, color: '#344054', fontSize: 15 },
+  checkIcon: { flexShrink: 0 },
   button: {
     minHeight: 48,
     alignItems: 'center',

@@ -1,4 +1,5 @@
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { MaterialIcons } from '@expo/vector-icons';
 import { FORM_PRIMARY } from '@/components/ui/RegistrationFields';
 
 type ConfirmModalProps = {
@@ -39,7 +40,17 @@ export function ConfirmModal({
           onPress={onCancel}
         />
         <View style={styles.card} accessibilityRole="alert" accessibilityViewIsModal>
-          <Text style={styles.title}>{title}</Text>
+          <View style={styles.header}>
+            <Text style={styles.title}>{title}</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Close"
+              hitSlop={8}
+              disabled={busy}
+              onPress={onCancel}>
+              <MaterialIcons name="close" size={22} color="#667085" />
+            </Pressable>
+          </View>
           <Text style={styles.message}>{message}</Text>
           <View style={styles.actions}>
             <Pressable
@@ -83,7 +94,14 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     backgroundColor: '#fff',
   },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
   title: {
+    flex: 1,
     color: '#263341',
     fontSize: 18,
     fontWeight: '700',

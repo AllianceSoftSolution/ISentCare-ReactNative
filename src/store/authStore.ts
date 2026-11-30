@@ -6,6 +6,7 @@ export type SessionStatus =
   | 'signedOut'
   | 'verified'
   | 'incomplete'
+  | 'needsProfile'
   | 'pending'
   | 'error';
 

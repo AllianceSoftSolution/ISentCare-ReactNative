@@ -19,6 +19,8 @@ import {
   IconTextInput,
   normalizeApiDate,
 } from '@/components/ui/RegistrationFields';
+import { DocumentSelectModal } from '@/components/ui/DocumentSelectModal';
+import { SuccessTickModal } from '@/components/ui/SuccessTickModal';
 import { SignaturePad, type SignatureStrokes } from '@/components/ui/SignaturePad';
 import { Colors, Spacing } from '@/constants/theme';
 import useAuthStore from '@/store/authStore';
@@ -39,6 +41,7 @@ import type { SelectedUpload } from '@/utils/upload';
 import { MaterialIcons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
 import { useRouter } from 'expo-router';
+import { useFormFieldChain } from '@/hooks/useFormFieldChain';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -433,21 +436,35 @@ function OptionModal({
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <View style={styles.modalOverlay}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Dismiss"
+          style={StyleSheet.absoluteFill}
+          onPress={onClose}
+        />
         <View style={styles.modalContent}>
-          <Text style={styles.modalTitle}>{title}</Text>
+          <View style={styles.modalHeader}>
+            <Text style={styles.modalTitle}>{title}</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Close"
+              hitSlop={8}
+              onPress={onClose}>
+              <MaterialIcons name="close" size={22} color="#667085" />
+            </Pressable>
+          </View>
           <ScrollView style={styles.optionList}>
             {options.map((option) => {
               const selected = selectedIds?.includes(option.id) ?? false;
               return (
                 <Pressable key={option.id} style={styles.optionRow} onPress={() => onSelect(option)}>
                   <Text style={styles.optionText}>{option.name}</Text>
-                  {selected || !multi ? (
-                    <MaterialIcons
-                      name={selected ? 'check-box' : 'check-box-outline-blank'}
-                      size={21}
-                      color={FORM_PRIMARY}
-                    />
-                  ) : null}
+                  <MaterialIcons
+                    name={selected ? 'check-box' : 'check-box-outline-blank'}
+                    size={21}
+                    color={FORM_PRIMARY}
+                    style={styles.optionCheck}
+                  />
                 </Pressable>
               );
             })}
@@ -461,9 +478,20 @@ function OptionModal({
   );
 }
 
+function requiredTrimmed(value: string, label: string) {
+  return value.trim() ? null : `${label} is required.`;
+}
+
 export default function OnboardingScreen() {
   const router = useRouter();
   const colors = Colors.light;
+  const {
+    scrollRef,
+    register: registerField,
+    onFieldFocus,
+    submitField,
+    clearOrder,
+  } = useFormFieldChain();
 
   const fieldColors = {
     backgroundColor: colors.backgroundElement,
@@ -472,13 +500,19 @@ export default function OnboardingScreen() {
 
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [submitSuccessVisible, setSubmitSuccessVisible] = useState(false);
   const submissionInProgress = useRef(false);
+  const applicationSubmitted = useRef(false);
+  const finishingLogout = useRef(false);
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [authReady, setAuthReady] = useState(false);
   const [draftLoaded, setDraftLoaded] = useState(false);
   const [sectionIndex, setSectionIndex] = useState(0);
   const [submittedSections, setSubmittedSections] = useState<Partial<Record<OnboardingSection, string>>>({});
   const [error, setError] = useState<string | null>(null);
+  const showFieldError = (message: string) => {
+    setError(message);
+  };
   const [notice, setNotice] = useState<string | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const sessionStatus = useAuthStore((state) => state.sessionStatus);
@@ -583,7 +617,7 @@ export default function OnboardingScreen() {
           primaryState: isOption(item.primaryState) ? item.primaryState : null,
           expiryDate: typeof item.expiryDate === 'string' ? item.expiryDate : '',
         }));
-      setLicenseEntries(restored.length ? restored : [emptyLicense()]);
+      setLicenseEntries(restored.length ? [restored[0]] : [emptyLicense()]);
     } else if (isOption(draft.selectedProfession) || typeof draft.licenseNumber === 'string') {
       // Migrate drafts saved before multi-license support.
       setLicenseEntries([{
@@ -762,6 +796,10 @@ export default function OnboardingScreen() {
       setSectionIndex(draft.sectionIndex);
     }
   }, []);
+
+  useEffect(() => {
+    clearOrder();
+  }, [sectionIndex, clearOrder]);
 
   // Refreshing / deep-linking into onboarding skips the splash screen, so the
   // in-memory auth store is empty even when accessToken is still in storage.
@@ -1140,10 +1178,28 @@ export default function OnboardingScreen() {
     }
   };
 
+  const completeSubmitAndGoToLogin = async () => {
+    if (finishingLogout.current) return;
+    finishingLogout.current = true;
+    setSubmitSuccessVisible(false);
+    try {
+      await clearSession();
+    } finally {
+      router.replace('/(auth)/sign-in');
+    }
+  };
+
   const finishApplication = async () => {
     setLoading(true);
     setError(null);
     try {
+      // Re-bind the stored JWT before the final call — in-memory auth can be
+      // empty after a long onboarding session or a prior partial failure.
+      const sessionStatus = await restoreSession(true);
+      if (sessionStatus === 'signedOut') {
+        throw new Error('Your session has expired. Please sign in again to submit your application.');
+      }
+
       const response = await professionalApiClient.post('/application_questionnaire/', {
         sanctioned_disciplined: sanctioned,
         sanctioned_explain: sanctionedExplain.trim(),
@@ -1151,16 +1207,19 @@ export default function OnboardingScreen() {
         pending_license_explain: pendingActionExplain.trim(),
         application_complete: true,
       });
-      if (!response.ok) throw new Error(apiError(response, 'Unable to submit application'));
+      if (!response.ok) {
+        if (response.status === 401) {
+          throw new Error(
+            'Your session has expired or this application was already submitted. Sign in again if an administrator has approved your account.',
+          );
+        }
+        throw new Error(apiError(response, 'Unable to submit application'));
+      }
+      applicationSubmitted.current = true;
       await deleteLocalStorageItem(DRAFT_KEY);
       await clearRegistrationDrafts().catch(() => undefined);
-      // Match product flow: after submit, end the session until an admin approves login.
-      await clearSession();
-      Alert.alert(
-        'Application submitted',
-        'Your application was submitted successfully. An administrator must approve your account before you can sign in.',
-        [{ text: 'OK', onPress: () => router.replace('/(auth)/sign-in') }],
-      );
+      // Show success first; logout + login redirect happen when the popup finishes.
+      setSubmitSuccessVisible(true);
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : 'Unable to submit application.');
       throw saveError;
@@ -1171,12 +1230,10 @@ export default function OnboardingScreen() {
 
   const validateSection = (section: OnboardingSection) => {
     if (section === 'license') {
-      const started = licenseEntries.filter(licenseHasAnyValue);
-      if (!started.length) return;
-      for (const entry of started) {
-        if (!licenseIsComplete(entry)) {
-          throw new Error('Complete all fields for each license you started, or clear unused license rows.');
-        }
+      const entry = licenseEntries[0];
+      if (!entry || !licenseHasAnyValue(entry)) return;
+      if (!licenseIsComplete(entry)) {
+        throw new Error('Complete all license fields before continuing.');
       }
       return;
     }
@@ -1397,7 +1454,7 @@ export default function OnboardingScreen() {
   };
 
   const submitAll = async () => {
-    if (submissionInProgress.current) return;
+    if (submissionInProgress.current || applicationSubmitted.current) return;
     submissionInProgress.current = true;
     setSubmitting(true);
     setLoading(true);
@@ -1413,7 +1470,7 @@ export default function OnboardingScreen() {
         }
       }
 
-      const completeLicenses = licenseEntries.filter(licenseIsComplete);
+      const completeLicenses = licenseEntries.filter(licenseIsComplete).slice(0, 1);
       const licenseEmpty = !licenseEntries.some(licenseHasAnyValue);
       if (licenseEmpty) {
         const existingResponse = await professionalApiClient.get<Option[] | { results?: Option[] }>('/licenses/');
@@ -1426,9 +1483,9 @@ export default function OnboardingScreen() {
         if (!existingLicenses) throw new Error('The server returned an invalid license list.');
         if (!existingLicenses.length) {
           setSectionIndex(0);
-          throw new Error('Add at least one professional license before continuing.');
+          throw new Error('Add your professional license before continuing.');
         }
-        setNotice('Existing license records on your account will be kept.');
+        setNotice('Your existing license on this account will be kept.');
       }
 
       type PendingItem =
@@ -1628,25 +1685,16 @@ export default function OnboardingScreen() {
     }));
   };
 
-  const renderLicense = () => (
+  const renderLicense = () => {
+    const entry = licenseEntries[0] || emptyLicense();
+    const index = 0;
+    return (
     <View style={styles.form}>
-      <SectionHeading title="Professional Licenses" icon="badge" />
-      <Text style={styles.helpText}>Add one or more licenses. Use Add another for multi-state or additional credentials.</Text>
-      {licenseEntries.map((entry, index) => (
-        <View key={`license-${index}`} style={styles.licenseCard}>
-          {licenseEntries.length > 1 ? (
-            <View style={styles.licenseCardHeader}>
-              <Text style={styles.licenseCardTitle}>License {index + 1}</Text>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
-                  setLicenseEntries((current) => current.filter((_, itemIndex) => itemIndex !== index));
-                  setActiveLicenseIndex((current) => (current >= index ? Math.max(0, current - 1) : current));
-                }}>
-                <MaterialIcons name="delete-outline" size={20} color="#b42318" />
-              </Pressable>
-            </View>
-          ) : null}
+      <SectionHeading title="Professional License" icon="badge" />
+      <Text style={styles.helpText}>
+        Professionals may add only one license. Keep the expiry date up to date so shifts stay available.
+      </Text>
+      <View style={styles.licenseCard}>
           <SelectField
             label="Professional License"
             icon="medical-services"
@@ -1658,10 +1706,21 @@ export default function OnboardingScreen() {
           />
           <IconTextInput
             {...fieldColors}
+            ref={registerField('licenseNumber')}
             icon="confirmation-number"
             placeholder="License Number *"
             value={entry.licenseNumber}
-            onChangeText={(value) => updateLicenseEntry(index, { licenseNumber: value })}
+            onChangeText={(value) => {
+              updateLicenseEntry(index, { licenseNumber: value });
+              if (error) setError(null);
+            }}
+            onFocus={onFieldFocus('licenseNumber')}
+            returnKeyType="done"
+            onSubmitEditing={submitField('licenseNumber', {
+              validate: () => requiredTrimmed(entry.licenseNumber, 'License number'),
+              onInvalid: showFieldError,
+              nextKey: null,
+            })}
           />
           <View style={styles.switchRow}>
             <Text style={styles.switchLabel}>Single state</Text>
@@ -1701,20 +1760,10 @@ export default function OnboardingScreen() {
             value={entry.expiryDate}
             onChange={(value) => updateLicenseEntry(index, { expiryDate: value })}
           />
-        </View>
-      ))}
-      <Pressable
-        accessibilityRole="button"
-        style={styles.addOtherDoc}
-        onPress={() => {
-          setLicenseEntries((current) => [...current, emptyLicense()]);
-          setActiveLicenseIndex(licenseEntries.length);
-        }}>
-        <MaterialIcons name="add" size={18} color={FORM_PRIMARY} />
-        <Text style={styles.addOtherDocText}>Add another license</Text>
-      </Pressable>
+      </View>
     </View>
-  );
+    );
+  };
 
   const renderExperience = () => (
     <View style={styles.form}>
@@ -1736,60 +1785,128 @@ export default function OnboardingScreen() {
           ) : null}
           <IconTextInput
             {...fieldColors}
+            ref={registerField(`exp-${index}-company`)}
             icon="business"
             placeholder="Company / Institute Name *"
             value={entry.company}
-            onChangeText={(value) => updateExperienceEntry(index, { company: value })}
+            onChangeText={(value) => {
+              updateExperienceEntry(index, { company: value });
+              if (error) setError(null);
+            }}
+            onFocus={onFieldFocus(`exp-${index}-company`)}
+            onSubmitEditing={submitField(`exp-${index}-company`, {
+              validate: () => requiredTrimmed(entry.company, 'Company'),
+              onInvalid: showFieldError,
+              nextKey: `exp-${index}-jobTitle`,
+            })}
           />
           <IconTextInput
             {...fieldColors}
+            ref={registerField(`exp-${index}-jobTitle`)}
             icon="work"
             placeholder="Job Title *"
             value={entry.jobTitle}
-            onChangeText={(value) => updateExperienceEntry(index, { jobTitle: value })}
+            onChangeText={(value) => {
+              updateExperienceEntry(index, { jobTitle: value });
+              if (error) setError(null);
+            }}
+            onFocus={onFieldFocus(`exp-${index}-jobTitle`)}
+            onSubmitEditing={submitField(`exp-${index}-jobTitle`, {
+              validate: () => requiredTrimmed(entry.jobTitle, 'Job title'),
+              onInvalid: showFieldError,
+              nextKey: `exp-${index}-supervisor`,
+            })}
           />
           <IconTextInput
             {...fieldColors}
+            ref={registerField(`exp-${index}-supervisor`)}
             icon="person"
             placeholder="Supervisor *"
             value={entry.supervisor}
-            onChangeText={(value) => updateExperienceEntry(index, { supervisor: value })}
+            onChangeText={(value) => {
+              updateExperienceEntry(index, { supervisor: value });
+              if (error) setError(null);
+            }}
+            onFocus={onFieldFocus(`exp-${index}-supervisor`)}
+            onSubmitEditing={submitField(`exp-${index}-supervisor`, {
+              validate: () => requiredTrimmed(entry.supervisor, 'Supervisor'),
+              onInvalid: showFieldError,
+              nextKey: `exp-${index}-telephone`,
+            })}
           />
           <IconTextInput
             {...fieldColors}
+            ref={registerField(`exp-${index}-telephone`)}
             icon="phone"
             placeholder="Telephone *"
             value={formatPhoneNumber(entry.telephone)}
-            onChangeText={(value) => updateExperienceEntry(index, { telephone: normalizePhoneInput(value) })}
+            onChangeText={(value) => {
+              updateExperienceEntry(index, { telephone: normalizePhoneInput(value) });
+              if (error) setError(null);
+            }}
             keyboardType="phone-pad"
             maxLength={US_PHONE_INPUT_MAX_LENGTH}
+            returnKeyType="next"
+            onFocus={onFieldFocus(`exp-${index}-telephone`)}
+            onSubmitEditing={submitField(`exp-${index}-telephone`, {
+              validate: () => (isValidUsPhone(entry.telephone) ? null : US_PHONE_ERROR),
+              onInvalid: showFieldError,
+              nextKey: `exp-${index}-duration`,
+            })}
           />
           <IconTextInput
             {...fieldColors}
+            ref={registerField(`exp-${index}-duration`)}
             icon="schedule"
             placeholder="Duration in years (e.g. 3.5) *"
             value={entry.duration}
-            onChangeText={(value) => updateExperienceEntry(index, {
-              duration: boundedDecimalInput(value, entry.duration, 3, 999.9),
-            })}
+            onChangeText={(value) => {
+              updateExperienceEntry(index, {
+                duration: boundedDecimalInput(value, entry.duration, 3, 999.9),
+              });
+              if (error) setError(null);
+            }}
             keyboardType="decimal-pad"
             maxLength={5}
+            returnKeyType="next"
+            onFocus={onFieldFocus(`exp-${index}-duration`)}
+            onSubmitEditing={submitField(`exp-${index}-duration`, {
+              validate: () => requiredTrimmed(entry.duration, 'Duration'),
+              onInvalid: showFieldError,
+              nextKey: `exp-${index}-address`,
+            })}
           />
           <IconTextInput
             {...fieldColors}
+            ref={registerField(`exp-${index}-address`)}
             icon="location-on"
             placeholder="Address *"
             value={entry.address}
-            onChangeText={(value) => updateExperienceEntry(index, { address: value })}
+            onChangeText={(value) => {
+              updateExperienceEntry(index, { address: value });
+              if (error) setError(null);
+            }}
+            onFocus={onFieldFocus(`exp-${index}-address`)}
+            onSubmitEditing={submitField(`exp-${index}-address`, {
+              validate: () => requiredTrimmed(entry.address, 'Address'),
+              onInvalid: showFieldError,
+              nextKey: `exp-${index}-leaving`,
+            })}
           />
           <IconTextInput
             {...fieldColors}
+            ref={registerField(`exp-${index}-leaving`)}
             icon="description"
             placeholder="Description *"
             value={entry.leaving}
-            onChangeText={(value) => updateExperienceEntry(index, { leaving: value })}
+            onChangeText={(value) => {
+              updateExperienceEntry(index, { leaving: value });
+              if (error) setError(null);
+            }}
             multiline
             maxLength={2000}
+            returnKeyType="default"
+            onFocus={onFieldFocus(`exp-${index}-leaving`)}
           />
         </View>
       ))}
@@ -1824,35 +1941,76 @@ export default function OnboardingScreen() {
           ) : null}
           <IconTextInput
             {...fieldColors}
+            ref={registerField(`edu-${index}-degree`)}
             icon="school"
             placeholder="Degree *"
             value={entry.degree}
-            onChangeText={(value) => updateEducationEntry(index, { degree: value })}
+            onChangeText={(value) => {
+              updateEducationEntry(index, { degree: value });
+              if (error) setError(null);
+            }}
+            onFocus={onFieldFocus(`edu-${index}-degree`)}
+            onSubmitEditing={submitField(`edu-${index}-degree`, {
+              validate: () => requiredTrimmed(entry.degree, 'Degree'),
+              onInvalid: showFieldError,
+              nextKey: `edu-${index}-institute`,
+            })}
           />
           <IconTextInput
             {...fieldColors}
+            ref={registerField(`edu-${index}-institute`)}
             icon="account-balance"
             placeholder="School or College *"
             value={entry.institute}
-            onChangeText={(value) => updateEducationEntry(index, { institute: value })}
+            onChangeText={(value) => {
+              updateEducationEntry(index, { institute: value });
+              if (error) setError(null);
+            }}
+            onFocus={onFieldFocus(`edu-${index}-institute`)}
+            onSubmitEditing={submitField(`edu-${index}-institute`, {
+              validate: () => requiredTrimmed(entry.institute, 'School or college'),
+              onInvalid: showFieldError,
+              nextKey: `edu-${index}-majors`,
+            })}
           />
           <IconTextInput
             {...fieldColors}
+            ref={registerField(`edu-${index}-majors`)}
             icon="menu-book"
             placeholder="Major *"
             value={entry.majors}
-            onChangeText={(value) => updateEducationEntry(index, { majors: value })}
+            onChangeText={(value) => {
+              updateEducationEntry(index, { majors: value });
+              if (error) setError(null);
+            }}
+            onFocus={onFieldFocus(`edu-${index}-majors`)}
+            onSubmitEditing={submitField(`edu-${index}-majors`, {
+              validate: () => requiredTrimmed(entry.majors, 'Major'),
+              onInvalid: showFieldError,
+              nextKey: `edu-${index}-duration`,
+            })}
           />
           <IconTextInput
             {...fieldColors}
+            ref={registerField(`edu-${index}-duration`)}
             icon="schedule"
             placeholder="Duration in years (e.g. 4) *"
             value={entry.duration}
-            onChangeText={(value) => updateEducationEntry(index, {
-              duration: boundedDecimalInput(value, entry.duration, 3, 999.9),
-            })}
+            onChangeText={(value) => {
+              updateEducationEntry(index, {
+                duration: boundedDecimalInput(value, entry.duration, 3, 999.9),
+              });
+              if (error) setError(null);
+            }}
             keyboardType="decimal-pad"
             maxLength={5}
+            returnKeyType="next"
+            onFocus={onFieldFocus(`edu-${index}-duration`)}
+            onSubmitEditing={submitField(`edu-${index}-duration`, {
+              validate: () => requiredTrimmed(entry.duration, 'Duration'),
+              onInvalid: showFieldError,
+              nextKey: `edu-${index}-city`,
+            })}
           />
           <SelectField
             label="Country"
@@ -1865,17 +2023,38 @@ export default function OnboardingScreen() {
           />
           <IconTextInput
             {...fieldColors}
+            ref={registerField(`edu-${index}-city`)}
             icon="location-city"
             placeholder="City *"
             value={entry.city}
-            onChangeText={(value) => updateEducationEntry(index, { city: value })}
+            onChangeText={(value) => {
+              updateEducationEntry(index, { city: value });
+              if (error) setError(null);
+            }}
+            onFocus={onFieldFocus(`edu-${index}-city`)}
+            onSubmitEditing={submitField(`edu-${index}-city`, {
+              validate: () => requiredTrimmed(entry.city, 'City'),
+              onInvalid: showFieldError,
+              nextKey: `edu-${index}-state`,
+            })}
           />
           <IconTextInput
             {...fieldColors}
+            ref={registerField(`edu-${index}-state`)}
             icon="map"
             placeholder="State *"
             value={entry.state}
-            onChangeText={(value) => updateEducationEntry(index, { state: value })}
+            onChangeText={(value) => {
+              updateEducationEntry(index, { state: value });
+              if (error) setError(null);
+            }}
+            returnKeyType="done"
+            onFocus={onFieldFocus(`edu-${index}-state`)}
+            onSubmitEditing={submitField(`edu-${index}-state`, {
+              validate: () => requiredTrimmed(entry.state, 'State'),
+              onInvalid: showFieldError,
+              nextKey: null,
+            })}
           />
           <Text style={styles.helpText}>Did you graduate? *</Text>
           <View style={styles.licenseChoiceRow}>
@@ -1949,6 +2128,7 @@ export default function OnboardingScreen() {
           <View key={`other-doc-${index}`} style={styles.otherDocBlock}>
             <IconTextInput
               {...fieldColors}
+              ref={registerField(`other-doc-${index}-title`)}
               icon="title"
               placeholder="Document title"
               value={doc.title}
@@ -1956,8 +2136,14 @@ export default function OnboardingScreen() {
                 setOtherDocs((current) => current.map((item, itemIndex) => (
                   itemIndex === index ? { ...item, title: value.slice(0, 150) } : item
                 )));
+                if (error) setError(null);
               }}
               maxLength={150}
+              returnKeyType="done"
+              onFocus={onFieldFocus(`other-doc-${index}-title`)}
+              onSubmitEditing={submitField(`other-doc-${index}-title`, {
+                nextKey: null,
+              })}
             />
             <Pressable
               style={styles.uploadRow}
@@ -2075,11 +2261,22 @@ export default function OnboardingScreen() {
         {citizenship === 'permanent_resident' ? (
           <IconTextInput
             {...fieldColors}
+            ref={registerField('uscis')}
             icon="badge"
             placeholder="USCIS or A-Number *"
             value={uscis}
-            onChangeText={setUscis}
+            onChangeText={(value) => {
+              setUscis(value);
+              if (error) setError(null);
+            }}
             autoCapitalize="characters"
+            returnKeyType="done"
+            onFocus={onFieldFocus('uscis')}
+            onSubmitEditing={submitField('uscis', {
+              validate: () => requiredTrimmed(uscis, 'USCIS or A-Number'),
+              onInvalid: showFieldError,
+              nextKey: null,
+            })}
           />
         ) : null}
       </View>
@@ -2117,68 +2314,26 @@ export default function OnboardingScreen() {
       </Pressable>
 
       {eevDocPath === 'IA' ? (
-        <>
-          <SelectField
-            label="Document (both identity & employment)"
-            icon="description"
-            value={eevCategory}
-            onPress={() => setEevCategoryModal(true)}
-          />
-          {eevCategory ? (
-            <Pressable style={styles.uploadRow} onPress={async () => {
-              try {
-                const file = await pickDocument('image');
-                if (file) setEevFile(file);
-              } catch (pickError) {
-                setError(pickError instanceof Error ? pickError.message : 'Unable to select the document.');
-              }
-            }}>
-              <MaterialIcons name={eevFile ? 'insert-drive-file' : 'file-upload'} size={21} color={FORM_PRIMARY} />
-              <Text style={styles.uploadText}>{eevFile?.name || 'Upload document *'}</Text>
-            </Pressable>
-          ) : null}
-        </>
+        <SelectField
+          label="Document (both identity & employment)"
+          icon="description"
+          value={eevCategory ? { id: eevCategory.id, name: eevFile?.name ? `${eevCategory.name} · ${eevFile.name}` : eevCategory.name } : null}
+          onPress={() => setEevCategoryModal(true)}
+        />
       ) : (
         <>
           <SelectField
             label="Identity document"
             icon="description"
-            value={eevCategory}
+            value={eevCategory ? { id: eevCategory.id, name: eevFile?.name ? `${eevCategory.name} · ${eevFile.name}` : eevCategory.name } : null}
             onPress={() => setEevCategoryModal(true)}
           />
-          {eevCategory ? (
-            <Pressable style={styles.uploadRow} onPress={async () => {
-              try {
-                const file = await pickDocument('image');
-                if (file) setEevFile(file);
-              } catch (pickError) {
-                setError(pickError instanceof Error ? pickError.message : 'Unable to select identity document.');
-              }
-            }}>
-              <MaterialIcons name={eevFile ? 'insert-drive-file' : 'file-upload'} size={21} color={FORM_PRIMARY} />
-              <Text style={styles.uploadText}>{eevFile?.name || 'Upload identity document *'}</Text>
-            </Pressable>
-          ) : null}
-
           <SelectField
             label="Employment authorization document"
             icon="description"
-            value={eevSecondCategory}
+            value={eevSecondCategory ? { id: eevSecondCategory.id, name: eevSecondFile?.name ? `${eevSecondCategory.name} · ${eevSecondFile.name}` : eevSecondCategory.name } : null}
             onPress={() => setEevSecondCategoryModal(true)}
           />
-          {eevSecondCategory ? (
-            <Pressable style={styles.uploadRow} onPress={async () => {
-              try {
-                const file = await pickDocument('image');
-                if (file) setEevSecondFile(file);
-              } catch (pickError) {
-                setError(pickError instanceof Error ? pickError.message : 'Unable to select employment authorization document.');
-              }
-            }}>
-              <MaterialIcons name={eevSecondFile ? 'insert-drive-file' : 'file-upload'} size={21} color={FORM_PRIMARY} />
-              <Text style={styles.uploadText}>{eevSecondFile?.name || 'Upload employment authorization document *'}</Text>
-            </Pressable>
-          ) : null}
         </>
       )}
     </View>
@@ -2187,18 +2342,78 @@ export default function OnboardingScreen() {
   const renderEmergencyContact = () => (
     <View style={styles.form}>
       <SectionHeading title="Emergency Contact Information" icon="contact-phone" />
-      <IconTextInput {...fieldColors} icon="person" placeholder="Name *" value={emergencyName} onChangeText={setEmergencyName} />
       <IconTextInput
         {...fieldColors}
+        ref={registerField('emergencyName')}
+        icon="person"
+        placeholder="Name *"
+        value={emergencyName}
+        onChangeText={(value) => {
+          setEmergencyName(value);
+          if (error) setError(null);
+        }}
+        onFocus={onFieldFocus('emergencyName')}
+        onSubmitEditing={submitField('emergencyName', {
+          validate: () => requiredTrimmed(emergencyName, 'Name'),
+          onInvalid: showFieldError,
+          nextKey: 'emergencyPhone',
+        })}
+      />
+      <IconTextInput
+        {...fieldColors}
+        ref={registerField('emergencyPhone')}
         icon="phone"
         placeholder="Phone *"
         value={formatPhoneNumber(emergencyPhone)}
-        onChangeText={(value) => setEmergencyPhone(normalizePhoneInput(value))}
+        onChangeText={(value) => {
+          setEmergencyPhone(normalizePhoneInput(value));
+          if (error) setError(null);
+        }}
         keyboardType="phone-pad"
         maxLength={US_PHONE_INPUT_MAX_LENGTH}
+        returnKeyType="next"
+        onFocus={onFieldFocus('emergencyPhone')}
+        onSubmitEditing={submitField('emergencyPhone', {
+          validate: () => (isValidUsPhone(emergencyPhone) ? null : US_PHONE_ERROR),
+          onInvalid: showFieldError,
+          nextKey: 'emergencyAddress',
+        })}
       />
-      <IconTextInput {...fieldColors} icon="home" placeholder="Address *" value={emergencyAddress} onChangeText={setEmergencyAddress} />
-      <IconTextInput {...fieldColors} icon="people" placeholder="Relationship *" value={emergencyRelationship} onChangeText={setEmergencyRelationship} />
+      <IconTextInput
+        {...fieldColors}
+        ref={registerField('emergencyAddress')}
+        icon="home"
+        placeholder="Address *"
+        value={emergencyAddress}
+        onChangeText={(value) => {
+          setEmergencyAddress(value);
+          if (error) setError(null);
+        }}
+        onFocus={onFieldFocus('emergencyAddress')}
+        onSubmitEditing={submitField('emergencyAddress', {
+          validate: () => requiredTrimmed(emergencyAddress, 'Address'),
+          onInvalid: showFieldError,
+          nextKey: 'emergencyRelationship',
+        })}
+      />
+      <IconTextInput
+        {...fieldColors}
+        ref={registerField('emergencyRelationship')}
+        icon="people"
+        placeholder="Relationship *"
+        value={emergencyRelationship}
+        onChangeText={(value) => {
+          setEmergencyRelationship(value);
+          if (error) setError(null);
+        }}
+        returnKeyType="done"
+        onFocus={onFieldFocus('emergencyRelationship')}
+        onSubmitEditing={submitField('emergencyRelationship', {
+          validate: () => requiredTrimmed(emergencyRelationship, 'Relationship'),
+          onInvalid: showFieldError,
+          nextKey: null,
+        })}
+      />
     </View>
   );
 
@@ -2224,49 +2439,115 @@ export default function OnboardingScreen() {
           </View>
           <IconTextInput
             {...fieldColors}
+            ref={registerField(`ref-${index}-employer`)}
             icon="business"
             placeholder="Previous Employer *"
             value={entry.employer}
-            onChangeText={(value) => updateReferenceEntry(index, { employer: value })}
+            onChangeText={(value) => {
+              updateReferenceEntry(index, { employer: value });
+              if (error) setError(null);
+            }}
+            onFocus={onFieldFocus(`ref-${index}-employer`)}
+            onSubmitEditing={submitField(`ref-${index}-employer`, {
+              validate: () => requiredTrimmed(entry.employer, 'Previous employer'),
+              onInvalid: showFieldError,
+              nextKey: `ref-${index}-jobTitle`,
+            })}
           />
           <IconTextInput
             {...fieldColors}
+            ref={registerField(`ref-${index}-jobTitle`)}
             icon="work"
             placeholder="Job Title *"
             value={entry.jobTitle}
-            onChangeText={(value) => updateReferenceEntry(index, { jobTitle: value })}
+            onChangeText={(value) => {
+              updateReferenceEntry(index, { jobTitle: value });
+              if (error) setError(null);
+            }}
+            onFocus={onFieldFocus(`ref-${index}-jobTitle`)}
+            onSubmitEditing={submitField(`ref-${index}-jobTitle`, {
+              validate: () => requiredTrimmed(entry.jobTitle, 'Job title'),
+              onInvalid: showFieldError,
+              nextKey: `ref-${index}-email`,
+            })}
           />
           <IconTextInput
             {...fieldColors}
+            ref={registerField(`ref-${index}-email`)}
             icon="email"
             placeholder="Email Address (optional)"
             value={entry.email}
-            onChangeText={(value) => updateReferenceEntry(index, { email: value })}
+            onChangeText={(value) => {
+              updateReferenceEntry(index, { email: value });
+              if (error) setError(null);
+            }}
             keyboardType="email-address"
             autoCapitalize="none"
+            onFocus={onFieldFocus(`ref-${index}-email`)}
+            onSubmitEditing={submitField(`ref-${index}-email`, {
+              validate: () => {
+                const trimmed = entry.email.trim();
+                if (!trimmed) return null;
+                return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed) ? null : 'Enter a valid email address.';
+              },
+              onInvalid: showFieldError,
+              nextKey: `ref-${index}-phone`,
+            })}
           />
           <IconTextInput
             {...fieldColors}
+            ref={registerField(`ref-${index}-phone`)}
             icon="phone"
             placeholder="Phone Number *"
             value={formatPhoneNumber(entry.phone)}
-            onChangeText={(value) => updateReferenceEntry(index, { phone: normalizePhoneInput(value) })}
+            onChangeText={(value) => {
+              updateReferenceEntry(index, { phone: normalizePhoneInput(value) });
+              if (error) setError(null);
+            }}
             keyboardType="phone-pad"
             maxLength={US_PHONE_INPUT_MAX_LENGTH}
+            returnKeyType="next"
+            onFocus={onFieldFocus(`ref-${index}-phone`)}
+            onSubmitEditing={submitField(`ref-${index}-phone`, {
+              validate: () => (isValidUsPhone(entry.phone) ? null : US_PHONE_ERROR),
+              onInvalid: showFieldError,
+              nextKey: `ref-${index}-position`,
+            })}
           />
           <IconTextInput
             {...fieldColors}
+            ref={registerField(`ref-${index}-position`)}
             icon="badge"
             placeholder="Position *"
             value={entry.position}
-            onChangeText={(value) => updateReferenceEntry(index, { position: value })}
+            onChangeText={(value) => {
+              updateReferenceEntry(index, { position: value });
+              if (error) setError(null);
+            }}
+            onFocus={onFieldFocus(`ref-${index}-position`)}
+            onSubmitEditing={submitField(`ref-${index}-position`, {
+              validate: () => requiredTrimmed(entry.position, 'Position'),
+              onInvalid: showFieldError,
+              nextKey: `ref-${index}-contact`,
+            })}
           />
           <IconTextInput
             {...fieldColors}
+            ref={registerField(`ref-${index}-contact`)}
             icon="contact-mail"
             placeholder="Contact Person *"
             value={entry.contact}
-            onChangeText={(value) => updateReferenceEntry(index, { contact: value })}
+            onChangeText={(value) => {
+              updateReferenceEntry(index, { contact: value });
+              if (error) setError(null);
+            }}
+            returnKeyType="done"
+            onFocus={onFieldFocus(`ref-${index}-contact`)}
+            onSubmitEditing={submitField(`ref-${index}-contact`, {
+              validate: () => requiredTrimmed(entry.contact, 'Contact person'),
+              onInvalid: showFieldError,
+              nextKey: index === 0 ? 'referenceName' : null,
+            })}
           />
         </View>
       ))}
@@ -2292,10 +2573,21 @@ export default function OnboardingScreen() {
       </Text>
       <IconTextInput
         {...fieldColors}
+        ref={registerField('referenceName')}
         icon="person"
         placeholder="Your Name *"
         value={referenceName}
-        onChangeText={setReferenceName}
+        onChangeText={(value) => {
+          setReferenceName(value);
+          if (error) setError(null);
+        }}
+        returnKeyType="done"
+        onFocus={onFieldFocus('referenceName')}
+        onSubmitEditing={submitField('referenceName', {
+          validate: () => requiredTrimmed(referenceName, 'Your name'),
+          onInvalid: showFieldError,
+          nextKey: null,
+        })}
       />
       <Text style={styles.helpText}>
         Date: {new Date().toISOString().slice(0, 10)}
@@ -2339,7 +2631,19 @@ export default function OnboardingScreen() {
         })}
       </View>
       {sanctioned === 'YES' ? (
-        <IconTextInput {...fieldColors} icon="description" placeholder="Please explain" value={sanctionedExplain} onChangeText={setSanctionedExplain} multiline />
+        <IconTextInput
+          {...fieldColors}
+          ref={registerField('sanctionedExplain')}
+          icon="description"
+          placeholder="Please explain"
+          value={sanctionedExplain}
+          onChangeText={(value) => {
+            setSanctionedExplain(value);
+            if (error) setError(null);
+          }}
+          multiline
+          onFocus={onFieldFocus('sanctionedExplain')}
+        />
       ) : null}
       <Text style={styles.helpText}>Are there pending actions or active investigations related to a job-related license?</Text>
       <View style={styles.licenseChoiceRow}>
@@ -2363,7 +2667,19 @@ export default function OnboardingScreen() {
         })}
       </View>
       {pendingAction === 'YES' ? (
-        <IconTextInput {...fieldColors} icon="description" placeholder="Please explain" value={pendingActionExplain} onChangeText={setPendingActionExplain} multiline />
+        <IconTextInput
+          {...fieldColors}
+          ref={registerField('pendingActionExplain')}
+          icon="description"
+          placeholder="Please explain"
+          value={pendingActionExplain}
+          onChangeText={(value) => {
+            setPendingActionExplain(value);
+            if (error) setError(null);
+          }}
+          multiline
+          onFocus={onFieldFocus('pendingActionExplain')}
+        />
       ) : null}
     </View>
   );
@@ -2407,11 +2723,15 @@ export default function OnboardingScreen() {
     <SafeAreaView style={styles.safeArea}>
       <KeyboardAvoidingView
         style={styles.keyboardAvoiding}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 12 : 0}>
       <ScrollView
+        ref={scrollRef as never}
         contentContainerStyle={styles.container}
         keyboardShouldPersistTaps="handled"
-        keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}>
+        keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+        automaticallyAdjustKeyboardInsets
+        contentInsetAdjustmentBehavior="automatic">
         <Text style={styles.title}>Professional Onboarding</Text>
         {sessionStatus === 'pending' ? (
           <Text style={styles.notice}>
@@ -2492,9 +2812,13 @@ export default function OnboardingScreen() {
             ) : (
               <Pressable
                 accessibilityRole="button"
-                style={[styles.button, styles.nextButton, (loading || submitting) && styles.disabled]}
+                style={[
+                  styles.button,
+                  styles.nextButton,
+                  (loading || submitting || submitSuccessVisible) && styles.disabled,
+                ]}
                 onPress={() => void submitAll()}
-                disabled={loading || submitting}>
+                disabled={loading || submitting || submitSuccessVisible}>
                 {loading || submitting ? <ActivityIndicator color="#fff" /> : (
                   <>
                     <Text style={styles.buttonText}>Submit</Text>
@@ -2508,12 +2832,22 @@ export default function OnboardingScreen() {
       </ScrollView>
       </KeyboardAvoidingView>
 
-      {submitting ? (
+      {submitting && !submitSuccessVisible ? (
         <View style={styles.submittingOverlay}>
           <ActivityIndicator size="large" color={FORM_PRIMARY} />
           <Text style={styles.submittingText}>Submitting application…</Text>
         </View>
       ) : null}
+
+      <SuccessTickModal
+        visible={submitSuccessVisible}
+        title="Application submitted"
+        message="Your application was submitted successfully. An administrator must approve your account before you can sign in."
+        durationMs={2800}
+        onDone={() => {
+          void completeSubmitAndGoToLogin();
+        }}
+      />
 
       <OptionModal
         visible={professionModal}
@@ -2562,35 +2896,85 @@ export default function OnboardingScreen() {
           setEduCountryModal(false);
         }}
       />
-      <OptionModal
+      <DocumentSelectModal
         visible={eevCategoryModal}
         title={eevDocPath === 'IA' ? 'Select document' : 'Select identity document'}
         options={attachmentCategories.filter((category) => (
           category.category === (eevDocPath === 'IA' ? 'IA' : 'ID')
         ))}
-        selectedIds={eevCategory ? [eevCategory.id] : []}
+        selectedId={eevCategory?.id}
+        uploadFileName={eevFile?.name}
+        uploadLabel={eevDocPath === 'IA' ? 'Document file *' : 'Identity document file *'}
         onClose={() => setEevCategoryModal(false)}
         onSelect={(option) => {
-          setEevCategory({
+          if (!option) {
+            setEevCategory(null);
+            setEevFile(null);
+            return;
+          }
+          const next = {
             id: Number(option.id),
             name: option.name,
-            category: eevDocPath === 'IA' ? 'IA' : 'ID',
-          });
+            category: (eevDocPath === 'IA' ? 'IA' : 'ID') as AttachmentCategory['category'],
+          };
+          if (eevCategory?.id !== next.id) setEevFile(null);
+          setEevCategory(next);
+        }}
+        onPickUpload={() => {
+          void (async () => {
+            try {
+              const file = await pickDocument('image');
+              if (file) setEevFile(file);
+            } catch (pickError) {
+              setError(pickError instanceof Error ? pickError.message : 'Unable to select the document.');
+            }
+          })();
+        }}
+        onSubmit={() => {
+          if (!eevCategory || !eevFile) {
+            setError(eevDocPath === 'IA' ? 'Upload the selected document.' : 'Upload the identity document.');
+            return;
+          }
           setEevCategoryModal(false);
         }}
       />
-      <OptionModal
+      <DocumentSelectModal
         visible={eevSecondCategoryModal}
         title="Select employment authorization document"
         options={attachmentCategories.filter((category) => category.category === 'AU')}
-        selectedIds={eevSecondCategory ? [eevSecondCategory.id] : []}
+        selectedId={eevSecondCategory?.id}
+        uploadFileName={eevSecondFile?.name}
+        uploadLabel="Employment authorization file *"
         onClose={() => setEevSecondCategoryModal(false)}
         onSelect={(option) => {
-          setEevSecondCategory({
+          if (!option) {
+            setEevSecondCategory(null);
+            setEevSecondFile(null);
+            return;
+          }
+          const next = {
             id: Number(option.id),
             name: option.name,
-            category: 'AU',
-          });
+            category: 'AU' as const,
+          };
+          if (eevSecondCategory?.id !== next.id) setEevSecondFile(null);
+          setEevSecondCategory(next);
+        }}
+        onPickUpload={() => {
+          void (async () => {
+            try {
+              const file = await pickDocument('image');
+              if (file) setEevSecondFile(file);
+            } catch (pickError) {
+              setError(pickError instanceof Error ? pickError.message : 'Unable to select employment authorization document.');
+            }
+          })();
+        }}
+        onSubmit={() => {
+          if (!eevSecondCategory || !eevSecondFile) {
+            setError('Upload the employment authorization document.');
+            return;
+          }
           setEevSecondCategoryModal(false);
         }}
       />
@@ -2662,11 +3046,21 @@ const styles = StyleSheet.create({
   errorText: { color: '#b42318' },
   retryText: { color: FORM_PRIMARY, fontWeight: '700' },
   modalOverlay: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.4)', padding: 20 },
-  modalContent: { width: '100%', maxWidth: 440, backgroundColor: '#fff', borderRadius: 12, padding: 16 },
-  modalTitle: { fontSize: 18, fontWeight: '700', marginBottom: Spacing.two, color: '#202b36' },
+  modalContent: { width: '100%', maxWidth: 440, backgroundColor: '#fff', borderRadius: 12, padding: 16, gap: Spacing.two },
+  modalHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  modalTitle: { flex: 1, fontSize: 18, fontWeight: '700', color: '#202b36' },
   optionList: { maxHeight: 360 },
-  optionRow: { minHeight: 46, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: '#eee' },
-  optionText: { color: '#344054', fontSize: 15 },
+  optionRow: {
+    minHeight: 46,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#eee',
+  },
+  optionText: { flex: 1, flexShrink: 1, color: '#344054', fontSize: 15 },
+  optionCheck: { flexShrink: 0 },
   uploadRow: { minHeight: 50, flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderColor: '#d8e0e8', borderRadius: 10, backgroundColor: '#fff', paddingHorizontal: 12, paddingVertical: 8 },
   uploadText: { flex: 1, color: '#344054', fontSize: 14 },
   checkRow: { minHeight: 34, flexDirection: 'row', alignItems: 'flex-start', gap: 8 },

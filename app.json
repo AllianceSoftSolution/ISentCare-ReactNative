@@ -14,6 +14,8 @@
       "icon": "./assets/expo.icon",
       "infoPlist": {
         "NSLocationWhenInUseUsageDescription": "Allow IsentCare to use your current location for registration and to verify your location when you start a shift.",
+        "NSCameraUsageDescription": "Allow IsentCare to use your camera so you can take a live ID photo during registration.",
+        "NSPhotoLibraryUsageDescription": "Allow IsentCare to access your photos so you can upload an ID image during registration.",
         "ITSAppUsesNonExemptEncryption": false
       }
     },
@@ -24,10 +26,12 @@
         "foregroundImage": "./assets/images/android-icon-foreground.png"
       },
       "predictiveBackGestureEnabled": false,
+      "softwareKeyboardLayoutMode": "resize",
       "package": "com.aemannisar.isentcare_android",
       "permissions": [
         "android.permission.ACCESS_COARSE_LOCATION",
-        "android.permission.ACCESS_FINE_LOCATION"
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.CAMERA"
       ]
     },
     "web": {
@@ -63,6 +67,13 @@
         "expo-location",
         {
           "locationWhenInUsePermission": "Allow IsentCare to use your current location for registration and to verify your location when you start a shift."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow IsentCare to access your photos so you can upload an ID image during registration.",
+          "cameraPermission": "Allow IsentCare to use your camera so you can take a live ID photo during registration."
         }
       ],
       "@react-native-community/datetimepicker",

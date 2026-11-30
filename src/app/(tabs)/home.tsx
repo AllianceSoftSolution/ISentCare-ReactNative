@@ -442,12 +442,36 @@ export default function HomeScreen() {
           setNotice(null);
         }}>
         <View style={styles.modalOverlay}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Dismiss"
+            style={StyleSheet.absoluteFill}
+            onPress={() => {
+              if (confirming && actionBusy.current) return;
+              if (breakPrompt) {
+                dismissBreakPrompt();
+                return;
+              }
+              setConfirming(null);
+              setNotice(null);
+            }}
+          />
           <View style={styles.dialog}>
             {confirming ? (
               <>
-                <Text style={styles.dialogTitle}>
-                  {confirming.mode === 'start' ? 'Start this shift?' : 'End this shift?'}
-                </Text>
+                <View style={styles.dialogHeader}>
+                  <Text style={styles.dialogTitle}>
+                    {confirming.mode === 'start' ? 'Start this shift?' : 'End this shift?'}
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Close"
+                    hitSlop={8}
+                    disabled={actionBusy.current}
+                    onPress={() => setConfirming(null)}>
+                    <MaterialIcons name="close" size={22} color="#667085" />
+                  </Pressable>
+                </View>
                 <Text style={styles.dialogMessage}>
                   {confirming.mode === 'start'
                     ? `Location access is required. We’ll confirm you’re at ${confirming.shift.facility} before starting, even if the scheduled time hasn’t begun yet.`
@@ -476,7 +500,16 @@ export default function HomeScreen() {
               </>
             ) : breakPrompt ? (
               <>
-                <Text style={styles.dialogTitle}>Break time</Text>
+                <View style={styles.dialogHeader}>
+                  <Text style={styles.dialogTitle}>Break time</Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Close"
+                    hitSlop={8}
+                    onPress={dismissBreakPrompt}>
+                    <MaterialIcons name="close" size={22} color="#667085" />
+                  </Pressable>
+                </View>
                 <Text style={styles.dialogMessage}>
                   A 30-minute break will be deducted from your paid shift time. If you did not take a break, choose the option on the left.
                 </Text>
@@ -497,7 +530,16 @@ export default function HomeScreen() {
               </>
             ) : notice ? (
               <>
-                <Text style={styles.dialogTitle}>{notice.title}</Text>
+                <View style={styles.dialogHeader}>
+                  <Text style={styles.dialogTitle}>{notice.title}</Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Close"
+                    hitSlop={8}
+                    onPress={() => setNotice(null)}>
+                    <MaterialIcons name="close" size={22} color="#667085" />
+                  </Pressable>
+                </View>
                 <Text accessibilityRole="alert" style={styles.dialogMessage}>{notice.message}</Text>
                 {notice.canOpenSettings ? (
                   <View style={styles.dialogActions}>
@@ -577,7 +619,8 @@ const styles = StyleSheet.create({
   disabled: { opacity: 0.6 },
   modalOverlay: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, backgroundColor: 'rgba(16, 24, 40, 0.55)' },
   dialog: { width: '100%', maxWidth: 420, padding: 20, gap: 14, borderRadius: 16, backgroundColor: '#fff', elevation: 8 },
-  dialogTitle: { color: '#263341', fontSize: 18, fontWeight: '700' },
+  dialogHeader: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 },
+  dialogTitle: { flex: 1, color: '#263341', fontSize: 18, fontWeight: '700' },
   dialogMessage: { color: '#475467', fontSize: 15, lineHeight: 22 },
   dialogActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 4 },
   breakActions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginTop: 4 },

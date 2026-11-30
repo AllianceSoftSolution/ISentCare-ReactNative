@@ -1,0 +1,14 @@
+---
+description: Commit/push on AemanNisar (else Aeman), then merge to main
+alwaysApply: true
+---
+
+# Git branch workflow
+
+When committing and pushing this app (`isentcare_android` / ISentCare-ReactNative) or related work:
+
+1. Prefer **`AemanNisar`** if that branch exists in the repo.
+2. Otherwise use **`Aeman`** (current default for this mobile repo).
+3. After a successful push, **merge into `main`** and push `main`.
+
+Do not commit directly onto `main` unless the feature branch is unavailable. Keep feature branch and `main` in sync after each ship.

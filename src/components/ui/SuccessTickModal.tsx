@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Animated, Easing, Modal, StyleSheet, Text, View } from 'react-native';
+import { Animated, Easing, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 
 type SuccessTickModalProps = {
@@ -75,10 +75,35 @@ export function SuccessTickModal({
     };
   }, [visible, durationMs, scale, opacity, checkScale]);
 
+  const dismiss = () => {
+    animationRef.current?.stop();
+    animationRef.current = null;
+    onDoneRef.current();
+  };
+
   return (
-    <Modal visible={visible} transparent animationType="none" statusBarTranslucent>
+    <Modal
+      visible={visible}
+      transparent
+      animationType="none"
+      statusBarTranslucent
+      onRequestClose={dismiss}>
       <View style={styles.overlay}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Dismiss"
+          style={StyleSheet.absoluteFill}
+          onPress={dismiss}
+        />
         <Animated.View style={[styles.card, { opacity, transform: [{ scale }] }]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close"
+            hitSlop={8}
+            style={styles.closeButton}
+            onPress={dismiss}>
+            <MaterialIcons name="close" size={22} color="#667085" />
+          </Pressable>
           <View style={styles.circle}>
             <Animated.View style={{ transform: [{ scale: checkScale }] }}>
               <MaterialIcons name="check" size={48} color="#fff" />
@@ -109,6 +134,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 22,
     borderRadius: 20,
     backgroundColor: '#fff',
+  },
+  closeButton: {
+    position: 'absolute',
+    top: 12,
+    right: 12,
+    zIndex: 1,
   },
   circle: {
     width: 88,

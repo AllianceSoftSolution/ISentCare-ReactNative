@@ -54,8 +54,13 @@ export default function LoginScreen() {
       await saveSessionTokens(data);
       const session = await restoreSession(true);
       const route = routeForSessionStatus(session);
-      if (route === '/(tabs)/home' || route === '/(auth)/onboarding') {
-        // verified → main app; pending/incomplete → employment/license onboarding gate
+      if (
+        route === '/(tabs)/home'
+        || route === '/(auth)/onboarding'
+        || route === '/(auth)/register'
+      ) {
+        // verified → main app; pending/incomplete → onboarding;
+        // needsProfile → finish personal information after account+OTP.
         router.replace(route);
       } else {
         await clearSession();

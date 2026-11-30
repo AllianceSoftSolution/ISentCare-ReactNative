@@ -92,6 +92,7 @@ export async function restoreSession(force = false): Promise<SessionStatus> {
     !force &&
     (store.sessionStatus === 'verified' ||
       store.sessionStatus === 'incomplete' ||
+      store.sessionStatus === 'needsProfile' ||
       store.sessionStatus === 'pending')
   ) {
     return store.sessionStatus;
@@ -109,7 +110,11 @@ export async function restoreSession(force = false): Promise<SessionStatus> {
 
     useAuthStore.getState().setToken(token);
     setAuthToken(token);
-    const response = await apiClient.get<{ verified?: unknown }>('/users/my_profile/');
+    const response = await apiClient.get<{
+      verified?: unknown;
+      registration_profile_completed?: unknown;
+      type?: unknown;
+    }>('/users/my_profile/');
     if (!response.ok) {
       // Only a true auth failure should wipe credentials. Gateway/5xx HTML pages
       // must not sign the professional out.
@@ -118,6 +123,14 @@ export async function restoreSession(force = false): Promise<SessionStatus> {
         return 'signedOut';
       }
       throw new Error(responseError(response, 'Unable to verify your account status.'));
+    }
+
+    if (
+      response.data?.type === 'P' &&
+      response.data?.registration_profile_completed !== true
+    ) {
+      useAuthStore.getState().setSessionStatus('needsProfile');
+      return 'needsProfile';
     }
 
     const verified = response.data?.verified;

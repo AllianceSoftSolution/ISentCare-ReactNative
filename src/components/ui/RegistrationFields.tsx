@@ -1,8 +1,19 @@
-import DateTimePicker from '@react-native-community/datetimepicker';
+import DateTimePicker, {
+  DateTimePickerAndroid,
+  type DateTimePickerEvent,
+} from '@react-native-community/datetimepicker';
 import { MaterialIcons } from '@expo/vector-icons';
 import type { ComponentProps } from 'react';
-import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { useState } from 'react';
+import { forwardRef, useEffect, useState } from 'react';
+import {
+  Modal,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { Spacing } from '@/constants/theme';
 
 type IconName = ComponentProps<typeof MaterialIcons>['name'];
@@ -25,26 +36,42 @@ type IconTextInputProps = FieldColors & {
   editable?: boolean;
   multiline?: boolean;
   maxLength?: number;
+  returnKeyType?: ComponentProps<typeof TextInput>['returnKeyType'];
+  blurOnSubmit?: boolean;
+  onSubmitEditing?: ComponentProps<typeof TextInput>['onSubmitEditing'];
+  onFocus?: ComponentProps<typeof TextInput>['onFocus'];
+  onBlur?: ComponentProps<typeof TextInput>['onBlur'];
 };
 
-export function IconTextInput({
-  icon,
-  placeholder,
-  value,
-  onChangeText,
-  backgroundColor,
-  textColor,
-  secureTextEntry = false,
-  maxLength,
-  multiline,
-  ...inputProps
-}: IconTextInputProps) {
+export const IconTextInput = forwardRef<TextInput, IconTextInputProps>(function IconTextInput(
+  {
+    icon,
+    placeholder,
+    value,
+    onChangeText,
+    backgroundColor,
+    textColor,
+    secureTextEntry = false,
+    maxLength,
+    multiline,
+    returnKeyType,
+    blurOnSubmit,
+    onSubmitEditing,
+    onFocus,
+    onBlur,
+    ...inputProps
+  },
+  ref,
+) {
   const [passwordVisible, setPasswordVisible] = useState(false);
+  const resolvedReturnKeyType = returnKeyType ?? (multiline ? 'default' : 'next');
+  const resolvedBlurOnSubmit = blurOnSubmit ?? (multiline ? true : false);
 
   return (
     <View style={[styles.field, { backgroundColor }]}>
       <MaterialIcons name={icon} size={20} color="#6b7280" />
       <TextInput
+        ref={ref as never}
         style={[styles.textInput, { color: textColor }, multiline && styles.multiline]}
         placeholder={placeholder}
         placeholderTextColor="#7b8490"
@@ -53,6 +80,11 @@ export function IconTextInput({
         secureTextEntry={secureTextEntry && !passwordVisible}
         maxLength={maxLength}
         multiline={multiline}
+        returnKeyType={resolvedReturnKeyType}
+        blurOnSubmit={resolvedBlurOnSubmit}
+        onSubmitEditing={onSubmitEditing}
+        onFocus={onFocus}
+        onBlur={onBlur}
         {...inputProps}
       />
       {secureTextEntry ? (
@@ -72,7 +104,7 @@ export function IconTextInput({
       ) : null}
     </View>
   );
-}
+});
 
 type DateFieldProps = FieldColors & {
   placeholder: string;
@@ -100,6 +132,19 @@ export function normalizeApiDate(value: string): string | null {
   return date;
 }
 
+function parseFieldDate(value: string): Date {
+  if (!value) return new Date();
+  const parsed = new Date(`${value}T12:00:00`);
+  return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+}
+
+function formatFieldDate(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 export function IconDateField({
   placeholder,
   value,
@@ -110,8 +155,40 @@ export function IconDateField({
   maximumDate,
   minimumDate,
 }: DateFieldProps) {
-  const [visible, setVisible] = useState(false);
-  const pickerValue = value ? new Date(`${value}T12:00:00`) : new Date();
+  const [iosVisible, setIosVisible] = useState(false);
+  const [draft, setDraft] = useState(() => parseFieldDate(value));
+
+  useEffect(() => {
+    if (!iosVisible) {
+      setDraft(parseFieldDate(value));
+    }
+  }, [value, iosVisible]);
+
+  const openPicker = () => {
+    if (!editable) return;
+    const initial = parseFieldDate(value);
+
+    if (Platform.OS === 'android') {
+      // Imperative calendar dialog: year scrolling must not remount/close the picker.
+      DateTimePickerAndroid.open({
+        value: initial,
+        mode: 'date',
+        display: 'calendar',
+        maximumDate,
+        minimumDate,
+        onChange: (event: DateTimePickerEvent, date?: Date) => {
+          if (event.type === 'dismissed') return;
+          if (event.type === 'set' && date) {
+            onChange(formatFieldDate(date));
+          }
+        },
+      });
+      return;
+    }
+
+    setDraft(initial);
+    setIosVisible(true);
+  };
 
   if (Platform.OS === 'web') {
     const dateInputProps = { type: 'date' } as ComponentProps<typeof TextInput> & {
@@ -140,30 +217,52 @@ export function IconDateField({
         accessibilityLabel={placeholder}
         accessibilityState={{ disabled: !editable }}
         style={[styles.field, { backgroundColor }]}
-        onPress={() => setVisible(true)}
+        onPress={openPicker}
         disabled={!editable}>
         <MaterialIcons name="calendar-today" size={20} color="#6b7280" />
         <Text style={[styles.dateText, { color: value ? textColor : '#7b8490' }]}>
           {value || placeholder}
         </Text>
       </Pressable>
-      {visible ? (
-        <DateTimePicker
-          value={pickerValue}
-          mode="date"
-          display="default"
-          maximumDate={maximumDate}
-          minimumDate={minimumDate}
-          onChange={(_, date) => {
-            setVisible(false);
-            if (date) {
-              const year = date.getFullYear();
-              const month = String(date.getMonth() + 1).padStart(2, '0');
-              const day = String(date.getDate()).padStart(2, '0');
-              onChange(`${year}-${month}-${day}`);
-            }
-          }}
-        />
+
+      {Platform.OS === 'ios' ? (
+        <Modal
+          visible={iosVisible}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setIosVisible(false)}>
+          <View style={styles.iosPickerOverlay}>
+            <Pressable style={styles.iosPickerBackdrop} onPress={() => setIosVisible(false)} />
+            <View style={styles.iosPickerSheet}>
+              <View style={styles.iosPickerToolbar}>
+                <Pressable accessibilityRole="button" onPress={() => setIosVisible(false)} hitSlop={8}>
+                  <Text style={styles.iosPickerAction}>Cancel</Text>
+                </Pressable>
+                <Text style={styles.iosPickerTitle}>{placeholder}</Text>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    onChange(formatFieldDate(draft));
+                    setIosVisible(false);
+                  }}
+                  hitSlop={8}>
+                  <Text style={[styles.iosPickerAction, styles.iosPickerDone]}>Done</Text>
+                </Pressable>
+              </View>
+              <DateTimePicker
+                value={draft}
+                mode="date"
+                display="spinner"
+                themeVariant="light"
+                maximumDate={maximumDate}
+                minimumDate={minimumDate}
+                onChange={(_, date) => {
+                  if (date) setDraft(date);
+                }}
+              />
+            </View>
+          </View>
+        </Modal>
       ) : null}
     </>
   );
@@ -173,7 +272,7 @@ type RegistrationStepperProps = {
   activeStep: 1 | 2 | 3;
 };
 
-const STEPS = ['Job Type', 'Personal Information', 'Employment'];
+const STEPS = ['Create Account', 'Personal Information', 'Employment'];
 
 export function RegistrationStepper({ activeStep }: RegistrationStepperProps) {
   return (
@@ -230,4 +329,44 @@ const styles = StyleSheet.create({
   stepActive: { borderBottomColor: FORM_PRIMARY },
   stepLabel: { color: '#667085', fontSize: 12, fontWeight: '600', textAlign: 'center' },
   stepLabelActive: { color: FORM_PRIMARY },
+  iosPickerOverlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(15, 23, 42, 0.35)',
+  },
+  iosPickerBackdrop: {
+    flex: 1,
+  },
+  iosPickerSheet: {
+    backgroundColor: '#fff',
+    borderTopLeftRadius: 16,
+    borderTopRightRadius: 16,
+    paddingBottom: Spacing.four,
+  },
+  iosPickerToolbar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: Spacing.three,
+    paddingVertical: Spacing.three,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: '#d8e0e8',
+  },
+  iosPickerTitle: {
+    flex: 1,
+    textAlign: 'center',
+    color: '#263341',
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  iosPickerAction: {
+    color: '#667085',
+    fontSize: 16,
+    fontWeight: '600',
+    minWidth: 64,
+  },
+  iosPickerDone: {
+    color: FORM_PRIMARY,
+    textAlign: 'right',
+  },
 });

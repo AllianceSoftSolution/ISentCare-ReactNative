@@ -55,6 +55,9 @@ function isUserFacingMessage(value: string) {
   if (looksLikeHtml(trimmed)) return false;
   if (TECHNICAL_ERROR_CODES.test(trimmed)) return false;
   if (/^[\w-]+_ERROR$/i.test(trimmed)) return false;
+  // DRF/nginx method errors are not useful for applicants.
+  if (/method\s+["']?\w+["']?\s+not allowed/i.test(trimmed)) return false;
+  if (/^not allowed\.?$/i.test(trimmed)) return false;
   return true;
 }
 
@@ -105,6 +108,9 @@ export function formatApiFailure(
   }
   if (response.status === 401) {
     return 'Your session has expired. Please sign in again.';
+  }
+  if (response.status === 405) {
+    return fallback || 'That action is not available right now. Please try again later.';
   }
   if (looksLikeHtml(response.data)) {
     return getErrorMessage(

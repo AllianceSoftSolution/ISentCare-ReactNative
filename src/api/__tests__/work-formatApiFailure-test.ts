@@ -30,6 +30,15 @@ describe('formatApiFailure', () => {
       formatApiFailure({ status: 400, data: { detail: 'You must be at the facility.' } }, 'fallback'),
     ).toBe('You must be at the facility.');
   });
+
+  test('hides DRF method-not-allowed detail behind fallback', () => {
+    expect(
+      formatApiFailure(
+        { status: 405, data: { detail: 'Method "POST" not allowed.' } },
+        'Could not save your personal information.',
+      ),
+    ).toBe('Could not save your personal information.');
+  });
 });
 
 describe('networkReachabilityMessage', () => {

@@ -45,6 +45,7 @@ import {
 import { OptionPickerModal } from '@/components/profile/OptionPickerModal';
 import { BusyOverlay } from '@/components/ui/BusyOverlay';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
+import { DocumentSelectModal } from '@/components/ui/DocumentSelectModal';
 import {
   FORM_PRIMARY,
   IconDateField,
@@ -666,6 +667,10 @@ export function EditableProfileRecords({ section, onBusyChange }: EditableProfil
             : 'License updated and submitted for review.',
         );
       } else {
+        if (licenses.length > 0) {
+          Alert.alert('License limit', 'You already have a license. Renew or update it instead of adding another.');
+          return;
+        }
         await createLicense(payload);
         setMessage('License added.');
       }
@@ -1004,18 +1009,20 @@ export function EditableProfileRecords({ section, onBusyChange }: EditableProfil
 
       {section === 'licenses' ? (
         <>
-          <Pressable
-            accessibilityRole="button"
-            style={[styles.primaryButton, saving && styles.disabled]}
-            disabled={saving}
-            onPress={() => openLicenseEditor()}>
-            <MaterialIcons name="add" size={18} color="#fff" />
-            <Text style={styles.primaryButtonText}>Add license</Text>
-          </Pressable>
+          {!licenses.length ? (
+            <Pressable
+              accessibilityRole="button"
+              style={[styles.primaryButton, saving && styles.disabled]}
+              disabled={saving}
+              onPress={() => openLicenseEditor()}>
+              <MaterialIcons name="add" size={18} color="#fff" />
+              <Text style={styles.primaryButtonText}>Add license</Text>
+            </Pressable>
+          ) : null}
           <Text style={styles.helpText}>
-            You can hold multiple licenses. Renew an expired license to resubmit it for review.
+            Professionals may hold only one license. Keep the expiry date current. Renew an expired license to resubmit it for review.
           </Text>
-          {licenses.length ? licenses.map((record) => {
+          {licenses.length ? licenses.slice(0, 1).map((record) => {
             const expired = isLicenseExpired(record.expiry_date);
             return (
               <View key={record.id} style={styles.card}>
@@ -1556,102 +1563,114 @@ export function EditableProfileRecords({ section, onBusyChange }: EditableProfil
         </Pressable>
 
         {eevDocPath === 'IA' ? (
-          <>
-            <SelectField
-              label={eevCategory?.name || 'Document (both identity & employment) *'}
-              onPress={() => setEevCategoryPickerOpen(true)}
-            />
-            {eevCategory ? (
-              <Pressable
-                accessibilityRole="button"
-                style={styles.documentRow}
-                onPress={() => {
-                  void (async () => {
-                    const selected = await pickUpload('document');
-                    if (selected) setEevFile(selected);
-                  })();
-                }}>
-                <MaterialIcons name={eevFile ? 'insert-drive-file' : 'file-upload'} size={22} color={FORM_PRIMARY} />
-                <Text style={styles.documentLabel} numberOfLines={1}>
-                  {eevFile?.name || 'Upload document *'}
-                </Text>
-              </Pressable>
-            ) : null}
-          </>
+          <SelectField
+            label={
+              eevCategory
+                ? eevFile?.name
+                  ? `${eevCategory.name} · ${eevFile.name}`
+                  : eevCategory.name
+                : 'Document (both identity & employment) *'
+            }
+            onPress={() => setEevCategoryPickerOpen(true)}
+          />
         ) : (
           <>
             <SelectField
-              label={eevCategory?.name || 'Identity document *'}
+              label={
+                eevCategory
+                  ? eevFile?.name
+                    ? `${eevCategory.name} · ${eevFile.name}`
+                    : eevCategory.name
+                  : 'Identity document *'
+              }
               onPress={() => setEevCategoryPickerOpen(true)}
             />
-            {eevCategory ? (
-              <Pressable
-                accessibilityRole="button"
-                style={styles.documentRow}
-                onPress={() => {
-                  void (async () => {
-                    const selected = await pickUpload('document');
-                    if (selected) setEevFile(selected);
-                  })();
-                }}>
-                <MaterialIcons name={eevFile ? 'insert-drive-file' : 'file-upload'} size={22} color={FORM_PRIMARY} />
-                <Text style={styles.documentLabel} numberOfLines={1}>
-                  {eevFile?.name || 'Upload identity document *'}
-                </Text>
-              </Pressable>
-            ) : null}
-
             <SelectField
-              label={eevSecondCategory?.name || 'Employment authorization document *'}
+              label={
+                eevSecondCategory
+                  ? eevSecondFile?.name
+                    ? `${eevSecondCategory.name} · ${eevSecondFile.name}`
+                    : eevSecondCategory.name
+                  : 'Employment authorization document *'
+              }
               onPress={() => setEevSecondCategoryPickerOpen(true)}
             />
-            {eevSecondCategory ? (
-              <Pressable
-                accessibilityRole="button"
-                style={styles.documentRow}
-                onPress={() => {
-                  void (async () => {
-                    const selected = await pickUpload('document');
-                    if (selected) setEevSecondFile(selected);
-                  })();
-                }}>
-                <MaterialIcons name={eevSecondFile ? 'insert-drive-file' : 'file-upload'} size={22} color={FORM_PRIMARY} />
-                <Text style={styles.documentLabel} numberOfLines={1}>
-                  {eevSecondFile?.name || 'Upload employment authorization document *'}
-                </Text>
-              </Pressable>
-            ) : null}
           </>
         )}
       </FormModal>
 
-      <OptionPickerModal
+      <DocumentSelectModal
         visible={eevCategoryPickerOpen}
         title={eevDocPath === 'IA' ? 'Select document' : 'Select identity document'}
         options={eevCategories.filter((item) => item.category === (eevDocPath === 'IA' ? 'IA' : 'ID'))}
-        selectedIds={eevCategory ? [eevCategory.id] : []}
+        selectedId={eevCategory?.id}
+        uploadFileName={eevFile?.name}
+        uploadLabel={eevDocPath === 'IA' ? 'Document file *' : 'Identity document file *'}
         onClose={() => setEevCategoryPickerOpen(false)}
         onSelect={(option) => {
-          setEevCategory({
+          if (!option) {
+            setEevCategory(null);
+            setEevFile(null);
+            return;
+          }
+          const next = {
             id: Number(option.id),
             name: option.name,
-            category: eevDocPath === 'IA' ? 'IA' : 'ID',
-          });
+            category: (eevDocPath === 'IA' ? 'IA' : 'ID') as ExtraAttachmentCategoryOption['category'],
+          };
+          if (eevCategory?.id !== next.id) setEevFile(null);
+          setEevCategory(next);
+        }}
+        onPickUpload={() => {
+          void (async () => {
+            const selected = await pickUpload('document');
+            if (selected) setEevFile(selected);
+          })();
+        }}
+        onSubmit={() => {
+          if (!eevCategory || !eevFile) {
+            Alert.alert(
+              'Missing file',
+              eevDocPath === 'IA' ? 'Upload the selected document.' : 'Upload the identity document.',
+            );
+            return;
+          }
           setEevCategoryPickerOpen(false);
         }}
       />
-      <OptionPickerModal
+      <DocumentSelectModal
         visible={eevSecondCategoryPickerOpen}
         title="Select employment authorization document"
         options={eevCategories.filter((item) => item.category === 'AU')}
-        selectedIds={eevSecondCategory ? [eevSecondCategory.id] : []}
+        selectedId={eevSecondCategory?.id}
+        uploadFileName={eevSecondFile?.name}
+        uploadLabel="Employment authorization file *"
         onClose={() => setEevSecondCategoryPickerOpen(false)}
         onSelect={(option) => {
-          setEevSecondCategory({
+          if (!option) {
+            setEevSecondCategory(null);
+            setEevSecondFile(null);
+            return;
+          }
+          const next = {
             id: Number(option.id),
             name: option.name,
-            category: 'AU',
-          });
+            category: 'AU' as const,
+          };
+          if (eevSecondCategory?.id !== next.id) setEevSecondFile(null);
+          setEevSecondCategory(next);
+        }}
+        onPickUpload={() => {
+          void (async () => {
+            const selected = await pickUpload('document');
+            if (selected) setEevSecondFile(selected);
+          })();
+        }}
+        onSubmit={() => {
+          if (!eevSecondCategory || !eevSecondFile) {
+            Alert.alert('Missing file', 'Upload the employment authorization document.');
+            return;
+          }
           setEevSecondCategoryPickerOpen(false);
         }}
       />
@@ -1699,6 +1718,12 @@ function FormModal({
       <KeyboardAvoidingView
         style={styles.modalOverlay}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Dismiss"
+          style={StyleSheet.absoluteFill}
+          onPress={onClose}
+        />
         <View style={styles.modalCard}>
           <View style={styles.modalHeader}>
             <Text style={styles.cardTitle}>{title}</Text>

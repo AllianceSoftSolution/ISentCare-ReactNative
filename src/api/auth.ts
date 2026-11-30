@@ -39,8 +39,8 @@ export type RegisterPayload = {
   latitude: number;
   longitude: number;
   type: string;
-  title: string;
-  per_diem: boolean;
+  title?: string;
+  per_diem?: boolean;
   fix_time?: boolean;
   tra_assign?: boolean;
   per_place?: boolean;
@@ -64,6 +64,14 @@ function fieldMessage(value: unknown): string | null {
   return null;
 }
 
+function isTechnicalApiMessage(message: string): boolean {
+  const trimmed = message.trim();
+  if (!trimmed) return true;
+  if (/method\s+["']?\w+["']?\s+not allowed/i.test(trimmed)) return true;
+  if (/^not allowed\.?$/i.test(trimmed)) return true;
+  return false;
+}
+
 function responseError(data: unknown, fallback: string): string {
   if (typeof data === 'string') {
     const trimmed = data.trim().toLowerCase();
@@ -74,7 +82,8 @@ function responseError(data: unknown, fallback: string): string {
     ) {
       return fallback;
     }
-    if (data.trim()) return data.trim();
+    if (data.trim() && !isTechnicalApiMessage(data)) return data.trim();
+    return fallback;
   }
   if (data && typeof data === 'object') {
     const body = data as Record<string, unknown>;
@@ -92,7 +101,7 @@ function responseError(data: unknown, fallback: string): string {
       'non_field_errors',
     ]) {
       const message = fieldMessage(body[key]);
-      if (message) return message;
+      if (message && !isTechnicalApiMessage(message)) return message;
     }
   }
   return fallback;
@@ -189,6 +198,88 @@ export async function confirmPasswordReset(
   }
 }
 
+export async function checkSignupAvailability(payload: {
+  email: string;
+  phone: string;
+}): Promise<void> {
+  const response = await apiClient.post('/users/check_signup/', {
+    email: payload.email.trim(),
+    phone: phoneDigits(payload.phone),
+  });
+  if (!response.ok) {
+    throw new RegisterError(
+      responseError(response.data, 'That email or phone number is already registered.'),
+      responseFieldErrors(response.data),
+    );
+  }
+}
+
+export async function registerAccount(payload: {
+  email: string;
+  phone: string;
+  password: string;
+}): Promise<{ email: string; needs_email_verification?: boolean }> {
+  const response = await apiClient.post('/users/register_account/', {
+    email: payload.email.trim(),
+    phone: phoneDigits(payload.phone),
+    password: payload.password,
+    type: 'P',
+  });
+  if (!response.ok) {
+    const fallback =
+      response.status === 405
+        ? 'Could not create your account. Please try again in a moment.'
+        : 'Could not create your account.';
+    throw new RegisterError(
+      responseError(response.data, fallback),
+      responseFieldErrors(response.data),
+    );
+  }
+  const data = (response.data ?? {}) as { email?: string; needs_email_verification?: boolean };
+  return {
+    email: typeof data.email === 'string' ? data.email : payload.email.trim(),
+    needs_email_verification: data.needs_email_verification,
+  };
+}
+
+export type CompleteRegistrationPayload = {
+  first_name: string;
+  last_name: string;
+  dob: string;
+  ssn: string;
+  address: string;
+  city: string;
+  state: number;
+  zip_code: string;
+  latitude: number;
+  longitude: number;
+};
+
+export async function completeRegistrationProfile(
+  payload: CompleteRegistrationPayload,
+  idImage?: SelectedUpload | null,
+): Promise<void> {
+  const formData = new FormData();
+  Object.entries(payload).forEach(([key, value]) => {
+    formData.append(key, String(value));
+  });
+  if (idImage) {
+    await appendUploadAsync(formData, 'dp', idImage);
+  }
+  const response = await apiClient.post('/users/complete_registration/', formData);
+  if (!response.ok) {
+    const fallback =
+      response.status === 405
+        ? 'Could not save your personal information. Please try again in a moment.'
+        : 'Could not save your personal information.';
+    throw new RegisterError(
+      responseError(response.data, fallback),
+      responseFieldErrors(response.data),
+    );
+  }
+}
+
+/** @deprecated Prefer registerAccount + completeRegistrationProfile for the 3-step flow. */
 export async function register(
   payload: RegisterPayload,
   idImage?: SelectedUpload | null,

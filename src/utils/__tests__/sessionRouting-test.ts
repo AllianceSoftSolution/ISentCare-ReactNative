@@ -14,6 +14,10 @@ describe('routeForSessionStatus', () => {
     expect(routeForSessionStatus('incomplete')).toBe('/(auth)/onboarding');
   });
 
+  test('needsProfile opens register personal-info step', () => {
+    expect(routeForSessionStatus('needsProfile')).toBe('/(auth)/register');
+  });
+
   test('transient statuses do not invent a route', () => {
     expect(routeForSessionStatus('checking')).toBeNull();
     expect(routeForSessionStatus('unknown')).toBeNull();

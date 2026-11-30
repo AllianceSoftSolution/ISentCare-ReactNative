@@ -854,9 +854,25 @@ export default function AccountSettingsScreen() {
       </KeyboardAvoidingView>
 
       <Modal visible={statePickerOpen} animationType="slide" transparent onRequestClose={() => setStatePickerOpen(false)}>
-        <Pressable style={styles.modalBackdrop} onPress={() => setStatePickerOpen(false)}>
+        <View style={styles.modalBackdrop}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Dismiss"
+            style={StyleSheet.absoluteFill}
+            onPress={() => setStatePickerOpen(false)}
+          />
           <View style={styles.modalSheet}>
-            <Text style={styles.modalTitle}>Select state</Text>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Select state</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Close"
+                hitSlop={8}
+                style={styles.modalClose}
+                onPress={() => setStatePickerOpen(false)}>
+                <MaterialIcons name="close" size={22} color="#667085" />
+              </Pressable>
+            </View>
             <ScrollView>
               {states.map((state) => (
                 <Pressable
@@ -875,7 +891,7 @@ export default function AccountSettingsScreen() {
               ))}
             </ScrollView>
           </View>
-        </Pressable>
+        </View>
       </Modal>
     </SafeAreaView>
   );
@@ -1101,12 +1117,22 @@ const styles = StyleSheet.create({
     paddingTop: 16,
     paddingBottom: 24,
   },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    paddingHorizontal: 18,
+    marginBottom: 8,
+  },
   modalTitle: {
+    flex: 1,
     color: '#263341',
     fontSize: 17,
     fontWeight: '700',
-    paddingHorizontal: 18,
-    marginBottom: 8,
+  },
+  modalClose: {
+    flexShrink: 0,
   },
   modalRow: {
     minHeight: 48,
