@@ -12,9 +12,10 @@ import apiClient from '@/api/apiClient';
 import { networkReachabilityMessage } from '@/api/work';
 import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  findNodeHandle,
   Image,
   Keyboard,
   KeyboardAvoidingView,
@@ -24,6 +25,8 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
+  UIManager,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -35,9 +38,16 @@ import {
   normalizeApiDate,
   RegistrationStepper,
 } from '@/components/ui/RegistrationFields';
+import { IdCameraModal } from '@/components/ui/IdCameraModal';
 import { ImageSourceSheet } from '@/components/ui/ImageSourceSheet';
 import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { useFormFieldChain } from '@/hooks/useFormFieldChain';
+import { useKeyboardBottomInset } from '@/hooks/useKeyboardBottomInset';
+import {
+  ACCOUNT_DRAFT_KEY,
+  CAMERA_RESUME_KEY,
+  PERSONAL_DRAFT_KEY,
+} from '@/utils/registrationDraftKeys';
 import {
   deleteLocalStorageItem,
   getLocalStorageItem,
@@ -82,7 +92,12 @@ type PersonalDraft = {
 };
 
 const SIGNUP_OTP_TTL_SECONDS = 5 * 60;
-const PERSONAL_DRAFT_KEY = 'registration.personalDraft.v1';
+
+type AccountDraft = {
+  email: string;
+  phone: string;
+  accountCreated: boolean;
+};
 
 function requiredTrimmed(value: string, label: string) {
   return value.trim() ? null : `${label} is required.`;
@@ -98,7 +113,18 @@ export default function RegisterScreen() {
     onFieldFocus,
     submitField,
     clearOrder,
+    focus: focusField,
+    onScroll,
+    setKeyboardHeight,
+    scrollFieldIntoView,
   } = useFormFieldChain();
+  const { keyboardHeight, bottomInset } = useKeyboardBottomInset(100);
+  const verificationPanelRef = useRef<View | null>(null);
+  const otpInputRef = useRef<{ focus: () => void } | null>(null);
+
+  useEffect(() => {
+    setKeyboardHeight(keyboardHeight);
+  }, [keyboardHeight, setKeyboardHeight]);
 
   // 0 = Create Account (+ OTP), 1 = Personal Information
   const [step, setStep] = useState(0);
@@ -133,6 +159,7 @@ export default function RegisterScreen() {
   const [coordinates, setCoordinates] = useState<{ latitude: number; longitude: number } | null>(null);
   const [idImage, setIdImage] = useState<SelectedUpload | null>(null);
   const [imageSourceVisible, setImageSourceVisible] = useState(false);
+  const [idCameraVisible, setIdCameraVisible] = useState(false);
   const [states, setStates] = useState<StateOption[]>([]);
   const [statesLoading, setStatesLoading] = useState(false);
   const [statesError, setStatesError] = useState<string | null>(null);
@@ -243,11 +270,16 @@ export default function RegisterScreen() {
     }
   }, []);
 
-  const applyIdImageAsset = (asset: ImagePicker.ImagePickerAsset) => {
+  const applyIdImageAsset = (asset: {
+    uri: string;
+    fileName?: string | null;
+    mimeType?: string | null;
+    file?: File;
+  }) => {
     const nextImage: SelectedUpload = {
       uri: asset.uri,
       name: asset.fileName || 'identity-image.jpg',
-      mimeType: asset.mimeType,
+      mimeType: asset.mimeType || undefined,
       file: asset.file,
     };
     setIdImage(nextImage);
@@ -282,23 +314,60 @@ export default function RegisterScreen() {
     }
   };
 
+  const persistAccountDraft = async (draft: AccountDraft) => {
+    try {
+      await setLocalStorageItem(ACCOUNT_DRAFT_KEY, JSON.stringify(draft));
+    } catch {
+      // Best-effort — survives remounts after register_account succeeds.
+    }
+  };
+
+  const clearAccountDraft = async () => {
+    try {
+      await deleteLocalStorageItem(ACCOUNT_DRAFT_KEY);
+    } catch {
+      // ignore
+    }
+  };
+
+  const markCameraResume = async () => {
+    try {
+      await setLocalStorageItem(CAMERA_RESUME_KEY, '1');
+    } catch {
+      // Best-effort.
+    }
+  };
+
+  const clearCameraResume = async () => {
+    try {
+      await deleteLocalStorageItem(CAMERA_RESUME_KEY);
+    } catch {
+      // ignore
+    }
+  };
+
   const pickIdImageFromLibrary = async () => {
     await persistPersonalDraft();
+    await markCameraResume();
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (permission.status !== 'granted') {
+      await clearCameraResume();
       setError('Photo library permission is required to upload an ID image.');
       return;
     }
+    // No allowsEditing — Android's crop activity also destroys MainActivity → splash.
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
-      allowsEditing: true,
+      allowsEditing: false,
       quality: 0.8,
     });
+    await clearCameraResume();
     if (!result.canceled && result.assets?.[0]) {
       applyIdImageAsset(result.assets[0]);
     }
   };
 
+  // In-app camera only — never ImagePicker.launchCameraAsync (that kills MainActivity → splash).
   const takeIdImagePhoto = async () => {
     await persistPersonalDraft();
     const permission = await ImagePicker.requestCameraPermissionsAsync();
@@ -306,15 +375,7 @@ export default function RegisterScreen() {
       setError('Camera permission is required to take an ID photo.');
       return;
     }
-    const result = await ImagePicker.launchCameraAsync({
-      mediaTypes: ['images'],
-      allowsEditing: true,
-      quality: 0.8,
-      cameraType: ImagePicker.CameraType.back,
-    });
-    if (!result.canceled && result.assets?.[0]) {
-      applyIdImageAsset(result.assets[0]);
-    }
+    setIdCameraVisible(true);
   };
 
   const pickIdImage = () => {
@@ -322,11 +383,25 @@ export default function RegisterScreen() {
     setImageSourceVisible(true);
   };
 
-  // Android may destroy MainActivity while the camera/library UI is open, which
-  // restarts the app at splash. Recover the pending picker result + form draft.
+  // Recover signup progress after remounts (Android activity kill, reload).
   useEffect(() => {
     let active = true;
     void (async () => {
+      try {
+        const accountRaw = await getLocalStorageItem(ACCOUNT_DRAFT_KEY);
+        if (accountRaw && active) {
+          const draft = JSON.parse(accountRaw) as AccountDraft;
+          if (draft.accountCreated && draft.email) {
+            setEmail(draft.email);
+            if (draft.phone) setPhone(draft.phone);
+            setAccountCreated(true);
+            setVerificationEmail(draft.email);
+          }
+        }
+      } catch {
+        // Ignore corrupt drafts.
+      }
+
       try {
         const raw = await getLocalStorageItem(PERSONAL_DRAFT_KEY);
         if (raw && active) {
@@ -347,10 +422,16 @@ export default function RegisterScreen() {
         // Ignore corrupt drafts.
       }
 
-      if (Platform.OS !== 'android') return;
+      if (Platform.OS !== 'android') {
+        await clearCameraResume();
+        return;
+      }
       try {
         const pending = await ImagePicker.getPendingResultAsync();
-        if (!active || !pending || !('canceled' in pending)) return;
+        if (!active || !pending || !('canceled' in pending)) {
+          await clearCameraResume();
+          return;
+        }
         if (!pending.canceled && pending.assets?.[0]) {
           applyIdImageAsset(pending.assets[0]);
           setStep(1);
@@ -358,6 +439,8 @@ export default function RegisterScreen() {
         }
       } catch {
         // No pending result.
+      } finally {
+        await clearCameraResume();
       }
     })();
     return () => {
@@ -450,6 +533,7 @@ export default function RegisterScreen() {
       setError('Password cannot be entirely numeric.');
       return;
     }
+    // Never call signup APIs until passwords match — mismatch must not create a user.
     if (password !== confirmPassword) {
       setError('Passwords do not match.');
       return;
@@ -461,8 +545,7 @@ export default function RegisterScreen() {
 
     setLoading(true);
     try {
-      // 1) Uniqueness first — never show OTP until email + phone are free.
-      // 2) Create account. 3) Send OTP / show verification UI.
+      // 1) Uniqueness / resumable check. 2) Create or resume account. 3) OTP.
       if (!accountCreated) {
         try {
           await checkSignupAvailability({ email, phone });
@@ -479,6 +562,11 @@ export default function RegisterScreen() {
         try {
           await registerAccount({ email, phone, password });
           setAccountCreated(true);
+          await persistAccountDraft({
+            email: email.trim(),
+            phone: phoneDigits(phone),
+            accountCreated: true,
+          });
         } catch (createError) {
           if (createError instanceof RegisterError) {
             if (createError.fields.email) setEmailError(createError.fields.email);
@@ -502,6 +590,7 @@ export default function RegisterScreen() {
       }
       const tokens = await verifySignupOtp(verificationEmail || email, verificationCode);
       await saveSessionTokens(tokens);
+      await clearAccountDraft();
       useAuthStore.getState().setSessionStatus('needsProfile');
       setStep(1);
       setError(null);
@@ -582,6 +671,7 @@ export default function RegisterScreen() {
         idImage,
       );
       await clearPersonalDraft();
+      await clearAccountDraft();
       await restoreSession(true);
       router.replace('/');
     } catch (submitError) {
@@ -599,6 +689,54 @@ export default function RegisterScreen() {
   useEffect(() => {
     clearOrder();
   }, [step, otpSent, clearOrder]);
+
+  const scrollVerificationIntoView = useCallback(() => {
+    const scroll = scrollRef.current;
+    if (!scroll) return;
+
+    const run = () => {
+      const panelHandle = verificationPanelRef.current;
+      const scrollHandle = findNodeHandle(scroll as never);
+      const panelNode = findNodeHandle(panelHandle as never);
+      if (panelNode != null && scrollHandle != null) {
+        UIManager.measureLayout(
+          panelNode,
+          scrollHandle,
+          () => {
+            scroll.scrollToEnd?.({ animated: true });
+          },
+          (_x, y) => {
+            // Pin the verify-email block near the top of the visible area.
+            scroll.scrollTo({ y: Math.max(0, y - 16), animated: true });
+          },
+        );
+        return;
+      }
+      scroll.scrollToEnd?.({ animated: true });
+      scrollFieldIntoView('verificationCode');
+    };
+
+    requestAnimationFrame(run);
+    setTimeout(run, Platform.OS === 'ios' ? 120 : 280);
+    setTimeout(run, Platform.OS === 'ios' ? 360 : 560);
+  }, [scrollRef, scrollFieldIntoView]);
+
+  useEffect(() => {
+    if (!otpSent || step !== 0) return;
+    const focusTimer = setTimeout(() => {
+      focusField('verificationCode');
+      otpInputRef.current?.focus();
+      scrollVerificationIntoView();
+    }, 220);
+    const keyboardShow = Keyboard.addListener(
+      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
+      () => scrollVerificationIntoView(),
+    );
+    return () => {
+      clearTimeout(focusTimer);
+      keyboardShow.remove();
+    };
+  }, [otpSent, step, focusField, scrollVerificationIntoView]);
 
   const showFieldError = (message: string) => {
     setError(message);
@@ -626,6 +764,7 @@ export default function RegisterScreen() {
   };
 
   return (
+    <View style={styles.screenRoot}>
     <SafeAreaView style={[styles.safeArea, { backgroundColor: colors.background }]} edges={['left', 'right', 'bottom']}>
       <ScreenHeader
         title={step === 0 ? 'Create Account' : 'Personal Information'}
@@ -633,15 +772,18 @@ export default function RegisterScreen() {
       />
       <KeyboardAvoidingView
         style={styles.keyboardAvoiding}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 64 : 0}>
+        behavior="padding"
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 72 : 56}>
         <ScrollView
           ref={scrollRef as never}
-          contentContainerStyle={styles.container}
+          onScroll={onScroll}
+          scrollEventThrottle={16}
+          contentContainerStyle={[
+            styles.container,
+            { paddingBottom: Math.max(bottomInset, otpSent && step === 0 ? keyboardHeight + 160 : bottomInset) },
+          ]}
           keyboardShouldPersistTaps="handled"
-          keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
-          automaticallyAdjustKeyboardInsets
-          contentInsetAdjustmentBehavior="automatic">
+          keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}>
           <RegistrationStepper activeStep={step === 0 ? 1 : 2} />
           {error ? <Text style={styles.error}>{error}</Text> : null}
 
@@ -746,7 +888,10 @@ export default function RegisterScreen() {
                 })}
               />
               {otpSent ? (
-                <View style={styles.verificationPanel}>
+                <View
+                  ref={verificationPanelRef as never}
+                  collapsable={false}
+                  style={styles.verificationPanel}>
                   <Text style={styles.verificationTitle}>Verify your email</Text>
                   <Text style={styles.verificationMessage}>
                     Enter the 5-digit code sent to {verificationEmail}.
@@ -758,7 +903,10 @@ export default function RegisterScreen() {
                   </Text>
                   <IconTextInput
                     {...fieldColors}
-                    ref={registerField('verificationCode')}
+                    ref={(node) => {
+                      registerField('verificationCode')(node);
+                      otpInputRef.current = node as { focus: () => void } | null;
+                    }}
                     icon="mark-email-read"
                     placeholder="Email verification code"
                     value={verificationCode}
@@ -768,7 +916,10 @@ export default function RegisterScreen() {
                     maxLength={5}
                     editable={!loading && otpRemainingSeconds > 0}
                     returnKeyType="done"
-                    onFocus={onFieldFocus('verificationCode')}
+                    onFocus={() => {
+                      onFieldFocus('verificationCode')();
+                      scrollVerificationIntoView();
+                    }}
                     onSubmitEditing={submitField('verificationCode', {
                       validate: () => (
                         verificationCode.length === 5
@@ -1071,13 +1222,26 @@ export default function RegisterScreen() {
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
+    <IdCameraModal
+      visible={idCameraVisible}
+      onClose={() => setIdCameraVisible(false)}
+      onCaptured={(photo) => {
+        applyIdImageAsset({
+          uri: photo.uri,
+          fileName: 'identity-image.jpg',
+          mimeType: 'image/jpeg',
+        });
+      }}
+    />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  screenRoot: { flex: 1 },
   safeArea: { flex: 1 },
   keyboardAvoiding: { flex: 1 },
-  container: { width: '100%', maxWidth: 720, alignSelf: 'center', padding: 20, gap: Spacing.two },
+  container: { width: '100%', maxWidth: 720, alignSelf: 'center', padding: 20, gap: Spacing.two, flexGrow: 1 },
   form: { gap: Spacing.two },
   imageUpload: {
     minHeight: 118,

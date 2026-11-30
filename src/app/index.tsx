@@ -4,17 +4,53 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { restoreSession } from '@/api/session';
 import { routeForSessionStatus } from '@/utils/sessionRouting';
+import {
+  ACCOUNT_DRAFT_KEY,
+  CAMERA_RESUME_KEY,
+  PERSONAL_DRAFT_KEY,
+} from '@/utils/registrationDraftKeys';
+import { getLocalStorageItem } from '@/utils/storage';
+
+async function shouldResumeRegistration(): Promise<boolean> {
+  try {
+    const [cameraResume, personalDraft, accountDraft] = await Promise.all([
+      getLocalStorageItem(CAMERA_RESUME_KEY),
+      getLocalStorageItem(PERSONAL_DRAFT_KEY),
+      getLocalStorageItem(ACCOUNT_DRAFT_KEY),
+    ]);
+    if (cameraResume === '1') return true;
+    if (personalDraft) return true;
+    if (accountDraft) {
+      const parsed = JSON.parse(accountDraft) as { accountCreated?: boolean };
+      if (parsed.accountCreated) return true;
+    }
+  } catch {
+    // Fall through to normal splash routing.
+  }
+  return false;
+}
 
 export default function StartupScreen() {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [resumingRegistration, setResumingRegistration] = useState(false);
 
   useEffect(() => {
     let active = true;
 
     const initialize = async () => {
       try {
+        // Android often destroys MainActivity after the system camera/library.
+        // Skip the branded splash delay and jump straight back into registration.
+        if (await shouldResumeRegistration()) {
+          if (!active) return;
+          setResumingRegistration(true);
+          void restoreSession(true).catch(() => undefined);
+          router.replace('/(auth)/register');
+          return;
+        }
+
         const status = await restoreSession(true);
         await minimumSplashTime;
         if (!active) return;
@@ -69,7 +105,9 @@ export default function StartupScreen() {
         ) : (
           <>
             <ActivityIndicator size="large" color="#1d66a5" />
-            <Text style={styles.loadingText}>Loading your account…</Text>
+            <Text style={styles.loadingText}>
+              {resumingRegistration ? 'Returning to registration…' : 'Loading your account…'}
+            </Text>
           </>
         )}
       </View>

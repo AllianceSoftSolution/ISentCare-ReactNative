@@ -8,6 +8,7 @@ import {
   View,
   type GestureResponderEvent,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 import { FORM_PRIMARY } from '@/components/ui/RegistrationFields';
 
@@ -46,6 +47,7 @@ function smoothStrokePath(stroke: Point[]) {
 }
 
 export function SignaturePad({ strokes, onStrokesChange, onSave, onClear }: SignaturePadProps) {
+  const insets = useSafeAreaInsets();
   const [visible, setVisible] = useState(false);
   const [padSize, setPadSize] = useState({ width: 1, height: 1 });
   const [drawing, setDrawing] = useState(false);
@@ -132,7 +134,14 @@ export function SignaturePad({ strokes, onStrokesChange, onSave, onClear }: Sign
           setDrawing(false);
           setVisible(false);
         }}>
-        <View style={styles.modal}>
+        <View
+          style={[
+            styles.modal,
+            {
+              paddingTop: Math.max(insets.top, 16) + 12,
+              paddingBottom: Math.max(insets.bottom, 12) + 16,
+            },
+          ]}>
           <View style={styles.header}>
             <Text style={styles.title}>Draw your signature</Text>
             <Pressable
@@ -218,8 +227,7 @@ const styles = StyleSheet.create({
   openButtonText: { color: FORM_PRIMARY, fontWeight: '600' },
   modal: {
     flex: 1,
-    padding: 20,
-    paddingTop: 32,
+    paddingHorizontal: 20,
     gap: 14,
     backgroundColor: '#f7f9fc',
   },
@@ -235,7 +243,12 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     backgroundColor: '#fff',
   },
-  actions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 12 },
+  actions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 12,
+    paddingTop: 4,
+  },
   clearButton: {
     minHeight: 48,
     justifyContent: 'center',

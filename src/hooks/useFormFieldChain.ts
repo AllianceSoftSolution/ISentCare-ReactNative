@@ -1,9 +1,23 @@
 import { useCallback, useRef } from 'react';
-import { findNodeHandle, Keyboard, Platform, UIManager } from 'react-native';
+import {
+  Dimensions,
+  findNodeHandle,
+  Keyboard,
+  Platform,
+  UIManager,
+} from 'react-native';
 
 type ValidateFn = () => string | null;
-type FieldInput = { focus: () => void };
-type Scrollable = { scrollTo: (options: { y: number; animated?: boolean }) => void };
+type FieldInput = {
+  focus: () => void;
+  measureInWindow?: (
+    callback: (x: number, y: number, width: number, height: number) => void,
+  ) => void;
+};
+type Scrollable = {
+  scrollTo: (options: { y: number; animated?: boolean }) => void;
+  scrollToEnd?: (options?: { animated?: boolean }) => void;
+};
 
 /**
  * Chains text fields so Enter/Next validates the current field, keeps the
@@ -11,8 +25,14 @@ type Scrollable = { scrollTo: (options: { y: number; animated?: boolean }) => vo
  */
 export function useFormFieldChain() {
   const scrollRef = useRef<Scrollable | null>(null);
+  const scrollOffsetRef = useRef(0);
+  const keyboardHeightRef = useRef(0);
   const fieldRefs = useRef(new Map<string, FieldInput>());
   const fieldOrder = useRef<string[]>([]);
+
+  const setKeyboardHeight = useCallback((height: number) => {
+    keyboardHeightRef.current = Math.max(0, height);
+  }, []);
 
   const register = useCallback((key: string) => (node: unknown) => {
     const input = node as FieldInput | null;
@@ -32,32 +52,78 @@ export function useFormFieldChain() {
     const scroll = scrollRef.current;
     if (!input || !scroll) return;
 
-    const inputHandle = findNodeHandle(input as never);
-    const scrollHandle = findNodeHandle(scroll as never);
-    if (inputHandle == null || scrollHandle == null) return;
+    const order = fieldOrder.current;
+    const isLastField = order.length > 0 && order[order.length - 1] === key;
+    // Mid-form: keep exactly one field under the focused one above the keyboard.
+    // Last field: keep Back / Next / Verify & Continue / Submit above the keyboard.
+    const ONE_FIELD_BELOW = 58;
+    const ACTION_ROW_BELOW = 96;
+    const belowGap = isLastField ? ACTION_ROW_BELOW : ONE_FIELD_BELOW;
 
-    requestAnimationFrame(() => {
+    const bump = () => {
+      if (typeof input.measureInWindow === 'function') {
+        input.measureInWindow((_x, y, _w, height) => {
+          const windowHeight = Dimensions.get('window').height;
+          const keyboard = keyboardHeightRef.current;
+          const visibleBottom = windowHeight - Math.max(keyboard, 0) - 16;
+          const neededBottom = y + height + belowGap;
+          if (neededBottom <= visibleBottom) {
+            // Already fits — for last field still nudge to end so action buttons show.
+            if (isLastField) scroll.scrollToEnd?.({ animated: true });
+            return;
+          }
+
+          const overflow = neededBottom - visibleBottom;
+          const nextY = Math.max(0, scrollOffsetRef.current + overflow);
+          scrollOffsetRef.current = nextY;
+          scroll.scrollTo({ y: nextY, animated: true });
+          if (isLastField) {
+            setTimeout(() => scroll.scrollToEnd?.({ animated: true }), 50);
+          }
+        });
+        return;
+      }
+
+      // Fallback when measureInWindow is unavailable.
+      if (isLastField) {
+        scroll.scrollToEnd?.({ animated: true });
+        return;
+      }
+
+      const inputHandle = findNodeHandle(input as never);
+      const scrollHandle = findNodeHandle(scroll as never);
+      if (inputHandle == null || scrollHandle == null) return;
+
       UIManager.measureLayout(
         inputHandle,
         scrollHandle,
         () => {},
         (_x, y) => {
-          scroll.scrollTo({ y: Math.max(0, y - 28), animated: true });
+          const nextY = Math.max(0, y - 24);
+          scrollOffsetRef.current = nextY;
+          scroll.scrollTo({ y: nextY, animated: true });
         },
       );
-    });
+    };
+
+    requestAnimationFrame(bump);
+    setTimeout(bump, Platform.OS === 'ios' ? 100 : 280);
+  }, []);
+
+  const onScroll = useCallback((event: { nativeEvent: { contentOffset: { y: number } } }) => {
+    scrollOffsetRef.current = event.nativeEvent.contentOffset.y;
   }, []);
 
   const focus = useCallback((key: string) => {
     const input = fieldRefs.current.get(key);
     if (!input) return;
     input.focus();
-    setTimeout(() => scrollFieldIntoView(key), Platform.OS === 'ios' ? 80 : 120);
+    setTimeout(() => scrollFieldIntoView(key), Platform.OS === 'ios' ? 80 : 160);
   }, [scrollFieldIntoView]);
 
   const onFieldFocus = useCallback(
     (key: string) => () => {
-      setTimeout(() => scrollFieldIntoView(key), Platform.OS === 'ios' ? 80 : 120);
+      setTimeout(() => scrollFieldIntoView(key), Platform.OS === 'ios' ? 80 : 160);
     },
     [scrollFieldIntoView],
   );
@@ -97,5 +163,8 @@ export function useFormFieldChain() {
     onFieldFocus,
     submitField,
     clearOrder,
+    onScroll,
+    setKeyboardHeight,
+    scrollFieldIntoView,
   };
 }

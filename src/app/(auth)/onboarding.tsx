@@ -42,6 +42,7 @@ import { MaterialIcons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
 import { useRouter } from 'expo-router';
 import { useFormFieldChain } from '@/hooks/useFormFieldChain';
+import { useKeyboardBottomInset } from '@/hooks/useKeyboardBottomInset';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -56,7 +57,7 @@ import {
   Text,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 type Option = { id: number; name: string };
 type AttachmentGroup = 'IA' | 'AU' | 'ID';
@@ -433,6 +434,7 @@ function OptionModal({
   selectedIds?: number[];
   multi?: boolean;
 }) {
+  const insets = useSafeAreaInsets();
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <View style={styles.modalOverlay}>
@@ -442,7 +444,7 @@ function OptionModal({
           style={StyleSheet.absoluteFill}
           onPress={onClose}
         />
-        <View style={styles.modalContent}>
+        <View style={[styles.modalContent, { paddingBottom: Math.max(insets.bottom, 12) + Spacing.three }]}>
           <View style={styles.modalHeader}>
             <Text style={styles.modalTitle}>{title}</Text>
             <Pressable
@@ -491,7 +493,14 @@ export default function OnboardingScreen() {
     onFieldFocus,
     submitField,
     clearOrder,
+    onScroll,
+    setKeyboardHeight,
   } = useFormFieldChain();
+  const { keyboardHeight, bottomInset } = useKeyboardBottomInset(100);
+
+  useEffect(() => {
+    setKeyboardHeight(keyboardHeight);
+  }, [keyboardHeight, setKeyboardHeight]);
 
   const fieldColors = {
     backgroundColor: colors.backgroundElement,
@@ -513,7 +522,23 @@ export default function OnboardingScreen() {
   const showFieldError = (message: string) => {
     setError(message);
   };
+  const scrollToErrorSummary = useCallback(() => {
+    const scroll = scrollRef.current;
+    if (!scroll) return;
+    // Error banner sits at the top of the form — bring it into view after Next/Submit fails.
+    requestAnimationFrame(() => {
+      scroll.scrollTo({ y: 0, animated: true });
+    });
+    setTimeout(() => {
+      scroll.scrollTo({ y: 0, animated: true });
+    }, 80);
+  }, [scrollRef]);
   const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!error) return;
+    scrollToErrorSummary();
+  }, [error, scrollToErrorSummary]);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const sessionStatus = useAuthStore((state) => state.sessionStatus);
   const [professions, setProfessions] = useState<Option[]>([]);
@@ -2720,18 +2745,18 @@ export default function OnboardingScreen() {
   };
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right', 'bottom']}>
       <KeyboardAvoidingView
         style={styles.keyboardAvoiding}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 12 : 0}>
+        behavior="padding"
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 24 : 16}>
       <ScrollView
         ref={scrollRef as never}
-        contentContainerStyle={styles.container}
+        onScroll={onScroll}
+        scrollEventThrottle={16}
+        contentContainerStyle={[styles.container, { paddingBottom: Math.max(bottomInset, 120) }]}
         keyboardShouldPersistTaps="handled"
-        keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
-        automaticallyAdjustKeyboardInsets
-        contentInsetAdjustmentBehavior="automatic">
+        keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}>
         <Text style={styles.title}>Professional Onboarding</Text>
         {sessionStatus === 'pending' ? (
           <Text style={styles.notice}>
@@ -2764,7 +2789,11 @@ export default function OnboardingScreen() {
             </View>
           ))}
         </ScrollView>
-        {error ? <Text style={styles.error}>{error}</Text> : null}
+        {error ? (
+          <Text accessibilityLiveRegion="polite" style={styles.error}>
+            {error}
+          </Text>
+        ) : null}
         {notice ? <Text style={styles.notice}>{notice}</Text> : null}
         {catalogLoading || !draftLoaded ? (
           <ActivityIndicator color={FORM_PRIMARY} />
@@ -2993,7 +3022,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(247,249,252,0.88)',
   },
   submittingText: { color: '#263341', fontSize: 15, fontWeight: '600' },
-  container: { width: '100%', maxWidth: 760, alignSelf: 'center', padding: 20, paddingBottom: 32, gap: Spacing.three },
+  container: { width: '100%', maxWidth: 760, alignSelf: 'center', padding: 20, gap: Spacing.three, flexGrow: 1 },
   title: { fontSize: 22, color: '#263341', fontWeight: '700' },
   sectionNav: { alignItems: 'center', paddingVertical: Spacing.one },
   sectionStep: { flexDirection: 'row', alignItems: 'center' },

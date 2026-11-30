@@ -1,5 +1,6 @@
 import { MaterialIcons } from '@expo/vector-icons';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FORM_PRIMARY } from '@/components/ui/RegistrationFields';
 import { Spacing } from '@/constants/theme';
 
@@ -34,6 +35,7 @@ export function DocumentSelectModal({
   onSubmit,
   onClose,
 }: DocumentSelectModalProps) {
+  const insets = useSafeAreaInsets();
   const hasSelection = selectedId != null;
 
   return (
@@ -45,7 +47,7 @@ export function DocumentSelectModal({
           style={StyleSheet.absoluteFill}
           onPress={onClose}
         />
-        <View style={styles.content}>
+        <View style={[styles.content, { paddingBottom: Math.max(insets.bottom, 12) + Spacing.three }]}>
           <View style={styles.header}>
             <Text style={styles.title}>{title}</Text>
             <Pressable
@@ -134,7 +136,8 @@ const styles = StyleSheet.create({
   content: {
     maxHeight: '80%',
     gap: Spacing.two,
-    padding: Spacing.three,
+    paddingTop: Spacing.three,
+    paddingHorizontal: Spacing.three,
     borderTopLeftRadius: 18,
     borderTopRightRadius: 18,
     backgroundColor: '#fff',

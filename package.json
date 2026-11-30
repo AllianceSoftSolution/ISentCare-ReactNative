@@ -38,6 +38,7 @@
     "@types/jest": "30.0.0",
     "apisauce": "^3.2.2",
     "expo": "~58.0.22",
+    "expo-camera": "~58.0.14",
     "expo-constants": "~58.0.14",
     "expo-dev-client": "~58.0.18",
     "expo-device": "~58.0.5",

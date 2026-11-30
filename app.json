@@ -76,6 +76,14 @@
           "cameraPermission": "Allow IsentCare to use your camera so you can take a live ID photo during registration."
         }
       ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow IsentCare to use your camera so you can take a live ID photo during registration.",
+          "recordAudioAndroid": false,
+          "barcodeScannerEnabled": false
+        }
+      ],
       "@react-native-community/datetimepicker",
       "expo-sharing"
     ],
