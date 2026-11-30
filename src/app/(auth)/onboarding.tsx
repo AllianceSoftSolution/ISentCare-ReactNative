@@ -11,8 +11,13 @@ import {
   type RegistrationSectionType,
   type RegistrationSubmitSection,
 } from '@/api/registrationSubmit';
+import { fetchAccountProfile } from '@/api/settings';
 import { clearSession, restoreSession } from '@/api/session';
 import { formatApiFailure } from '@/api/work';
+import {
+  LEGACY_ONBOARDING_DRAFT_KEY,
+  onboardingDraftKeyForUser,
+} from '@/utils/onboardingDraftKeys';
 import {
   FORM_PRIMARY,
   IconDateField,
@@ -252,7 +257,6 @@ const SECTION_API_TYPE: Record<OnboardingSection, RegistrationSectionType> = {
   references: 'references',
 };
 
-const DRAFT_KEY = 'professional_onboarding_draft';
 const ONBOARDING_SECTIONS: { id: OnboardingSection; title: string }[] = [
   { id: 'license', title: 'License' },
   { id: 'experience', title: 'Work Experience' },
@@ -496,10 +500,12 @@ export default function OnboardingScreen() {
     onScroll,
     setKeyboardHeight,
   } = useFormFieldChain();
-  const { keyboardHeight, bottomInset } = useKeyboardBottomInset(100);
+  // Android already resizes for the keyboard (softwareKeyboardLayoutMode: "resize").
+  // Extra keyboard padding + KeyboardAvoidingView stacks a huge white gap under Next/Back.
+  const { keyboardHeight, bottomInset } = useKeyboardBottomInset(Platform.OS === 'ios' ? 24 : 0);
 
   useEffect(() => {
-    setKeyboardHeight(keyboardHeight);
+    setKeyboardHeight(Platform.OS === 'ios' ? keyboardHeight : 0);
   }, [keyboardHeight, setKeyboardHeight]);
 
   const fieldColors = {
@@ -516,6 +522,8 @@ export default function OnboardingScreen() {
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [authReady, setAuthReady] = useState(false);
   const [draftLoaded, setDraftLoaded] = useState(false);
+  const [draftUserId, setDraftUserId] = useState<number | null>(null);
+  const draftStorageKey = draftUserId != null ? onboardingDraftKeyForUser(draftUserId) : null;
   const [sectionIndex, setSectionIndex] = useState(0);
   const [submittedSections, setSubmittedSections] = useState<Partial<Record<OnboardingSection, string>>>({});
   const [error, setError] = useState<string | null>(null);
@@ -586,6 +594,7 @@ export default function OnboardingScreen() {
   const [pendingActionExplain, setPendingActionExplain] = useState('');
 
   const draftJson = JSON.stringify({
+    userId: draftUserId,
     licenseEntries,
     experienceEntries,
     educationEntries,
@@ -860,8 +869,17 @@ export default function OnboardingScreen() {
     let active = true;
     void (async () => {
       try {
+        const profile = await fetchAccountProfile();
+        if (!active) return;
+        const userId = profile.id;
+        setDraftUserId(userId);
+        const scopedKey = onboardingDraftKeyForUser(userId);
+
+        // Drop the old device-wide draft so another account's form never leaks in.
+        await deleteLocalStorageItem(LEGACY_ONBOARDING_DRAFT_KEY).catch(() => undefined);
+
         const [localStored, serverDraft] = await Promise.all([
-          getLocalStorageItem(DRAFT_KEY),
+          getLocalStorageItem(scopedKey),
           fetchMobileOnboardingDraft().catch(() => null),
         ]);
         if (!active) return;
@@ -871,15 +889,21 @@ export default function OnboardingScreen() {
           try {
             const parsed = JSON.parse(localStored) as unknown;
             if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-              localDraft = parsed as Record<string, unknown>;
+              const candidate = parsed as Record<string, unknown>;
+              const ownerId = candidate.userId;
+              if (ownerId == null || String(ownerId) === String(userId)) {
+                localDraft = candidate;
+              } else {
+                await deleteLocalStorageItem(scopedKey).catch(() => undefined);
+              }
             }
           } catch {
             localDraft = null;
           }
         }
 
-        // Prefer the server draft (same behavior as the web app) so progress
-        // resumes after login on this or another device.
+        // Prefer the server draft (per authenticated user) so progress resumes
+        // after login. Never fall back to another account's local draft.
         const draft = serverDraft ?? localDraft;
         if (draft) {
           const hadWebOnlyUploads = (() => {
@@ -901,9 +925,12 @@ export default function OnboardingScreen() {
               return typeof uri === 'string' && (uri.startsWith('blob:') || uri.startsWith('data:'));
             });
           })();
-          applyDraft(draft);
+          applyDraft({ ...draft, userId });
           if (serverDraft) {
-            await setLocalStorageItem(DRAFT_KEY, JSON.stringify(serverDraft)).catch(() => undefined);
+            await setLocalStorageItem(
+              scopedKey,
+              JSON.stringify({ ...serverDraft, userId }),
+            ).catch(() => undefined);
           }
           setNotice(
             hadWebOnlyUploads
@@ -929,14 +956,14 @@ export default function OnboardingScreen() {
   }, [applyDraft, authReady]);
 
   useEffect(() => {
-    if (!draftLoaded) return;
+    if (!draftLoaded || !draftStorageKey || draftUserId == null) return;
     const timer = setTimeout(() => {
-      void setLocalStorageItem(DRAFT_KEY, draftJson).catch((saveError: unknown) => {
+      void setLocalStorageItem(draftStorageKey, draftJson).catch((saveError: unknown) => {
         setError(saveError instanceof Error ? `Unable to save your progress locally: ${saveError.message}` : 'Unable to save your progress locally.');
       });
     }, 250);
     return () => clearTimeout(timer);
-  }, [draftJson, draftLoaded]);
+  }, [draftJson, draftLoaded, draftStorageKey, draftUserId]);
 
   const loadCatalogs = useCallback(async () => {
     try {
@@ -1241,7 +1268,10 @@ export default function OnboardingScreen() {
         throw new Error(apiError(response, 'Unable to submit application'));
       }
       applicationSubmitted.current = true;
-      await deleteLocalStorageItem(DRAFT_KEY);
+      if (draftStorageKey) {
+        await deleteLocalStorageItem(draftStorageKey);
+      }
+      await deleteLocalStorageItem(LEGACY_ONBOARDING_DRAFT_KEY).catch(() => undefined);
       await clearRegistrationDrafts().catch(() => undefined);
       // Show success first; logout + login redirect happen when the popup finishes.
       setSubmitSuccessVisible(true);
@@ -1462,8 +1492,9 @@ export default function OnboardingScreen() {
   };
 
   const persistDraft = async (updates: Record<string, unknown> = {}) => {
+    if (!draftStorageKey) return;
     const draft = JSON.parse(draftJson) as Record<string, unknown>;
-    await setLocalStorageItem(DRAFT_KEY, JSON.stringify({ ...draft, ...updates }));
+    await setLocalStorageItem(draftStorageKey, JSON.stringify({ ...draft, userId: draftUserId, ...updates }));
   };
 
   const continueSection = async () => {
@@ -1679,8 +1710,14 @@ export default function OnboardingScreen() {
     setError(null);
     setLoading(true);
     try {
-      const draft = { ...JSON.parse(draftJson) as Record<string, unknown>, sectionIndex };
-      await setLocalStorageItem(DRAFT_KEY, JSON.stringify(draft));
+      const draft = {
+        ...JSON.parse(draftJson) as Record<string, unknown>,
+        sectionIndex,
+        userId: draftUserId,
+      };
+      if (draftStorageKey) {
+        await setLocalStorageItem(draftStorageKey, JSON.stringify(draft));
+      }
       // Match the web app: persist to the server while still authenticated,
       // then sign out so the next login resumes this onboarding form.
       await saveMobileOnboardingDraft(draft);
@@ -2748,13 +2785,19 @@ export default function OnboardingScreen() {
     <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right', 'bottom']}>
       <KeyboardAvoidingView
         style={styles.keyboardAvoiding}
-        behavior="padding"
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 24 : 16}>
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        enabled={Platform.OS === 'ios'}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 24 : 0}>
       <ScrollView
         ref={scrollRef as never}
         onScroll={onScroll}
         scrollEventThrottle={16}
-        contentContainerStyle={[styles.container, { paddingBottom: Math.max(bottomInset, 120) }]}
+        contentContainerStyle={[
+          styles.container,
+          {
+            paddingBottom: Platform.OS === 'ios' ? Math.max(bottomInset, 48) : 48,
+          },
+        ]}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}>
         <Text style={styles.title}>Professional Onboarding</Text>

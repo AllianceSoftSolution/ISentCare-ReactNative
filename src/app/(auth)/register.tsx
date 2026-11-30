@@ -15,7 +15,6 @@ import * as Location from 'expo-location';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  findNodeHandle,
   Image,
   Keyboard,
   KeyboardAvoidingView,
@@ -26,7 +25,6 @@ import {
   StyleSheet,
   Text,
   TextInput,
-  UIManager,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -48,6 +46,7 @@ import {
   CAMERA_RESUME_KEY,
   PERSONAL_DRAFT_KEY,
 } from '@/utils/registrationDraftKeys';
+import { LEGACY_ONBOARDING_DRAFT_KEY } from '@/utils/onboardingDraftKeys';
 import {
   deleteLocalStorageItem,
   getLocalStorageItem,
@@ -118,12 +117,12 @@ export default function RegisterScreen() {
     setKeyboardHeight,
     scrollFieldIntoView,
   } = useFormFieldChain();
-  const { keyboardHeight, bottomInset } = useKeyboardBottomInset(100);
-  const verificationPanelRef = useRef<View | null>(null);
+  // iOS needs keyboard height for avoiding; Android resizes the window already
+  // (softwareKeyboardLayoutMode: "resize") — adding it again creates a white gap.
+  const { keyboardHeight, bottomInset } = useKeyboardBottomInset(Platform.OS === 'ios' ? 24 : 0);
   const otpInputRef = useRef<{ focus: () => void } | null>(null);
-
   useEffect(() => {
-    setKeyboardHeight(keyboardHeight);
+    setKeyboardHeight(Platform.OS === 'ios' ? keyboardHeight : 0);
   }, [keyboardHeight, setKeyboardHeight]);
 
   // 0 = Create Account (+ OTP), 1 = Personal Information
@@ -226,6 +225,20 @@ export default function RegisterScreen() {
       controller.abort();
     };
   }, [address, addressSelected, step]);
+
+  // Keep address suggestions above the keyboard (they render below the field in the form).
+  useEffect(() => {
+    if (step !== 1 || addressSuggestions.length === 0) return;
+    const suggestionRoom = Math.min(addressSuggestions.length * 52, 220) + 12;
+    const run = () => scrollFieldIntoView('address', { belowGap: suggestionRoom });
+    requestAnimationFrame(run);
+    const t1 = setTimeout(run, 120);
+    const t2 = setTimeout(run, 320);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, [addressSuggestions, step, scrollFieldIntoView]);
 
   const onSelectAddressSuggestion = async (suggestion: AddressSuggestion) => {
     Keyboard.dismiss();
@@ -672,6 +685,8 @@ export default function RegisterScreen() {
       );
       await clearPersonalDraft();
       await clearAccountDraft();
+      // Prevent a prior account's onboarding form from appearing for this new user.
+      await deleteLocalStorageItem(LEGACY_ONBOARDING_DRAFT_KEY).catch(() => undefined);
       await restoreSession(true);
       router.replace('/');
     } catch (submitError) {
@@ -690,53 +705,16 @@ export default function RegisterScreen() {
     clearOrder();
   }, [step, otpSent, clearOrder]);
 
-  const scrollVerificationIntoView = useCallback(() => {
-    const scroll = scrollRef.current;
-    if (!scroll) return;
-
-    const run = () => {
-      const panelHandle = verificationPanelRef.current;
-      const scrollHandle = findNodeHandle(scroll as never);
-      const panelNode = findNodeHandle(panelHandle as never);
-      if (panelNode != null && scrollHandle != null) {
-        UIManager.measureLayout(
-          panelNode,
-          scrollHandle,
-          () => {
-            scroll.scrollToEnd?.({ animated: true });
-          },
-          (_x, y) => {
-            // Pin the verify-email block near the top of the visible area.
-            scroll.scrollTo({ y: Math.max(0, y - 16), animated: true });
-          },
-        );
-        return;
-      }
-      scroll.scrollToEnd?.({ animated: true });
-      scrollFieldIntoView('verificationCode');
-    };
-
-    requestAnimationFrame(run);
-    setTimeout(run, Platform.OS === 'ios' ? 120 : 280);
-    setTimeout(run, Platform.OS === 'ios' ? 360 : 560);
-  }, [scrollRef, scrollFieldIntoView]);
-
   useEffect(() => {
     if (!otpSent || step !== 0) return;
     const focusTimer = setTimeout(() => {
       focusField('verificationCode');
       otpInputRef.current?.focus();
-      scrollVerificationIntoView();
     }, 220);
-    const keyboardShow = Keyboard.addListener(
-      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
-      () => scrollVerificationIntoView(),
-    );
     return () => {
       clearTimeout(focusTimer);
-      keyboardShow.remove();
     };
-  }, [otpSent, step, focusField, scrollVerificationIntoView]);
+  }, [otpSent, step, focusField]);
 
   const showFieldError = (message: string) => {
     setError(message);
@@ -772,15 +750,23 @@ export default function RegisterScreen() {
       />
       <KeyboardAvoidingView
         style={styles.keyboardAvoiding}
-        behavior="padding"
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 72 : 56}>
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        enabled={Platform.OS === 'ios'}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 72 : 0}>
         <ScrollView
           ref={scrollRef as never}
           onScroll={onScroll}
           scrollEventThrottle={16}
+          scrollEnabled={step !== 0}
+          bounces={step !== 0}
           contentContainerStyle={[
             styles.container,
-            { paddingBottom: Math.max(bottomInset, otpSent && step === 0 ? keyboardHeight + 160 : bottomInset) },
+            step === 0
+              ? styles.createAccountContent
+              : {
+                  // Android window already shrinks with the keyboard; only need room for the Save button.
+                  paddingBottom: Platform.OS === 'ios' ? Math.max(bottomInset, 48) : 48,
+                },
           ]}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}>
@@ -888,10 +874,7 @@ export default function RegisterScreen() {
                 })}
               />
               {otpSent ? (
-                <View
-                  ref={verificationPanelRef as never}
-                  collapsable={false}
-                  style={styles.verificationPanel}>
+                <View style={styles.verificationPanel}>
                   <Text style={styles.verificationTitle}>Verify your email</Text>
                   <Text style={styles.verificationMessage}>
                     Enter the 5-digit code sent to {verificationEmail}.
@@ -916,10 +899,7 @@ export default function RegisterScreen() {
                     maxLength={5}
                     editable={!loading && otpRemainingSeconds > 0}
                     returnKeyType="done"
-                    onFocus={() => {
-                      onFieldFocus('verificationCode')();
-                      scrollVerificationIntoView();
-                    }}
+                    onFocus={onFieldFocus('verificationCode')}
                     onSubmitEditing={submitField('verificationCode', {
                       validate: () => (
                         verificationCode.length === 5
@@ -1046,53 +1026,68 @@ export default function RegisterScreen() {
                   nextKey: 'address',
                 })}
               />
-              <IconTextInput
-                {...fieldColors}
-                ref={registerField('address')}
-                icon="home"
-                placeholder="Address *"
-                value={address}
-                onChangeText={(value) => {
-                  setAddress(value);
-                  setAddressSelected(false);
-                  setAddressSuggestions([]);
-                  setAddressSearchLoading(false);
-                  setAddressSearchError(
-                    value.trim().length >= 3 && !hasPlacesApiKey()
-                      ? 'Address suggestions are unavailable. Enter your full address manually.'
-                      : null,
-                  );
-                  if (error) setError(null);
-                }}
-                autoCapitalize="words"
-                onFocus={onFieldFocus('address')}
-                onSubmitEditing={submitField('address', {
-                  validate: () => requiredTrimmed(address, 'Address'),
-                  onInvalid: showFieldError,
-                  nextKey: 'city',
-                })}
-              />
-              {addressSearchLoading ? (
-                <View style={styles.addressSearchStatus}>
-                  <ActivityIndicator size="small" color={FORM_PRIMARY} />
-                  <Text style={styles.addressSearchText}>Finding addresses…</Text>
-                </View>
-              ) : null}
-              {addressSuggestions.length ? (
-                <View style={styles.suggestionList}>
-                  {addressSuggestions.map((suggestion) => (
-                    <Pressable
-                      key={suggestion.id}
-                      accessibilityRole="button"
-                      style={styles.suggestion}
-                      onPress={() => void onSelectAddressSuggestion(suggestion)}>
-                      <MaterialIcons name="place" size={19} color={FORM_PRIMARY} />
-                      <Text style={styles.suggestionText}>{suggestion.label}</Text>
-                    </Pressable>
-                  ))}
-                </View>
-              ) : null}
-              {addressSearchError ? <Text style={styles.addressSearchError}>{addressSearchError}</Text> : null}
+              <View style={styles.addressBlock}>
+                <IconTextInput
+                  {...fieldColors}
+                  ref={registerField('address')}
+                  icon="home"
+                  placeholder="Address *"
+                  value={address}
+                  onChangeText={(value) => {
+                    setAddress(value);
+                    setAddressSelected(false);
+                    setAddressSuggestions([]);
+                    setAddressSearchLoading(false);
+                    setAddressSearchError(
+                      value.trim().length >= 3 && !hasPlacesApiKey()
+                        ? 'Address suggestions are unavailable. Enter your full address manually.'
+                        : null,
+                    );
+                    if (error) setError(null);
+                  }}
+                  autoCapitalize="words"
+                  onFocus={() => {
+                    onFieldFocus('address')();
+                    if (addressSuggestions.length) {
+                      const suggestionRoom = Math.min(addressSuggestions.length * 52, 220) + 12;
+                      setTimeout(
+                        () => scrollFieldIntoView('address', { belowGap: suggestionRoom }),
+                        Platform.OS === 'ios' ? 120 : 280,
+                      );
+                    }
+                  }}
+                  onSubmitEditing={submitField('address', {
+                    validate: () => requiredTrimmed(address, 'Address'),
+                    onInvalid: showFieldError,
+                    nextKey: 'city',
+                  })}
+                />
+                {addressSearchLoading ? (
+                  <View style={styles.addressSearchStatus}>
+                    <ActivityIndicator size="small" color={FORM_PRIMARY} />
+                    <Text style={styles.addressSearchText}>Finding addresses…</Text>
+                  </View>
+                ) : null}
+                {addressSuggestions.length ? (
+                  <ScrollView
+                    style={styles.suggestionList}
+                    nestedScrollEnabled
+                    keyboardShouldPersistTaps="handled"
+                    bounces={false}>
+                    {addressSuggestions.map((suggestion) => (
+                      <Pressable
+                        key={suggestion.id}
+                        accessibilityRole="button"
+                        style={styles.suggestion}
+                        onPress={() => void onSelectAddressSuggestion(suggestion)}>
+                        <MaterialIcons name="place" size={19} color={FORM_PRIMARY} />
+                        <Text style={styles.suggestionText}>{suggestion.label}</Text>
+                      </Pressable>
+                    ))}
+                  </ScrollView>
+                ) : null}
+                {addressSearchError ? <Text style={styles.addressSearchError}>{addressSearchError}</Text> : null}
+              </View>
               <IconTextInput
                 {...fieldColors}
                 ref={registerField('city')}
@@ -1242,6 +1237,7 @@ const styles = StyleSheet.create({
   safeArea: { flex: 1 },
   keyboardAvoiding: { flex: 1 },
   container: { width: '100%', maxWidth: 720, alignSelf: 'center', padding: 20, gap: Spacing.two, flexGrow: 1 },
+  createAccountContent: { flexGrow: 1, paddingBottom: 20 },
   form: { gap: Spacing.two },
   imageUpload: {
     minHeight: 118,
@@ -1272,9 +1268,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.three,
   },
   selectText: { flex: 1, fontSize: 15 },
+  addressBlock: { gap: Spacing.two, zIndex: 2 },
   addressSearchStatus: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4 },
   addressSearchText: { color: '#667085', fontSize: 13 },
   suggestionList: {
+    maxHeight: 220,
     borderWidth: 1,
     borderColor: '#d8e0e8',
     borderRadius: 10,

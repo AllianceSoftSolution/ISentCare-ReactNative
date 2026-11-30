@@ -47,7 +47,10 @@ export function useFormFieldChain() {
     fieldOrder.current = fieldOrder.current.filter((item) => item !== key);
   }, []);
 
-  const scrollFieldIntoView = useCallback((key: string) => {
+  const scrollFieldIntoView = useCallback((
+    key: string,
+    options?: { belowGap?: number },
+  ) => {
     const input = fieldRefs.current.get(key);
     const scroll = scrollRef.current;
     if (!input || !scroll) return;
@@ -58,18 +61,23 @@ export function useFormFieldChain() {
     // Last field: keep Back / Next / Verify & Continue / Submit above the keyboard.
     const ONE_FIELD_BELOW = 58;
     const ACTION_ROW_BELOW = 96;
-    const belowGap = isLastField ? ACTION_ROW_BELOW : ONE_FIELD_BELOW;
+    const belowGap = options?.belowGap
+      ?? (isLastField ? ACTION_ROW_BELOW : ONE_FIELD_BELOW);
 
     const bump = () => {
       if (typeof input.measureInWindow === 'function') {
         input.measureInWindow((_x, y, _w, height) => {
           const windowHeight = Dimensions.get('window').height;
-          const keyboard = keyboardHeightRef.current;
+          // Android uses softwareKeyboardLayoutMode "resize", so the window
+          // height already excludes the keyboard — do not subtract it again.
+          const keyboard = Platform.OS === 'ios' ? keyboardHeightRef.current : 0;
           const visibleBottom = windowHeight - Math.max(keyboard, 0) - 16;
           const neededBottom = y + height + belowGap;
           if (neededBottom <= visibleBottom) {
             // Already fits — for last field still nudge to end so action buttons show.
-            if (isLastField) scroll.scrollToEnd?.({ animated: true });
+            if (isLastField && options?.belowGap == null) {
+              scroll.scrollToEnd?.({ animated: true });
+            }
             return;
           }
 
@@ -77,7 +85,7 @@ export function useFormFieldChain() {
           const nextY = Math.max(0, scrollOffsetRef.current + overflow);
           scrollOffsetRef.current = nextY;
           scroll.scrollTo({ y: nextY, animated: true });
-          if (isLastField) {
+          if (isLastField && options?.belowGap == null) {
             setTimeout(() => scroll.scrollToEnd?.({ animated: true }), 50);
           }
         });
