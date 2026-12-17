@@ -18,6 +18,7 @@ import {
   mutationConflictMessage,
   shouldDropStaleWorkItem,
 } from '@/utils/mutationConflict';
+import { formatFacilityAddress, openFacilityMap } from '@/utils/facilityLocation';
 import { getFreshShiftLocation, ShiftLocationError } from '@/utils/shift-location';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
@@ -239,7 +240,7 @@ export default function HomeScreen() {
           latitude: location.latitude,
           longitude: location.longitude,
         };
-        // Backend only deducts a 30-minute break when worked time is >= 30 minutes.
+        // Backend only deducts a 30-minute break when worked time is >= 6 hours.
         if (
           isBreakDeductionEligible(shift, localPunchInAt.current[shift.id])
         ) {
@@ -349,8 +350,22 @@ export default function HomeScreen() {
                       <MaterialIcons name="local-hospital" size={22} color={FORM_PRIMARY} />
                     </View>
                     <View style={styles.facilityDetails}>
-                      <Text style={styles.facilityName}>{shift.facility}</Text>
+                      <Pressable
+                        accessibilityRole="link"
+                        accessibilityHint="Opens facility address in maps"
+                        onPress={() => void openFacilityMap(shift.facility_location, shift.facility)}>
+                        <Text style={styles.facilityNameLink}>{shift.facility}</Text>
+                      </Pressable>
                       <Text style={styles.position}>{shift.position}</Text>
+                      {formatFacilityAddress(shift.facility_location) ? (
+                        <Pressable
+                          accessibilityRole="link"
+                          onPress={() => void openFacilityMap(shift.facility_location, shift.facility)}>
+                          <Text style={styles.facilityAddress}>
+                            {formatFacilityAddress(shift.facility_location)}
+                          </Text>
+                        </Pressable>
+                      ) : null}
                     </View>
                   </View>
                   <View style={styles.detailRow}>
@@ -427,6 +442,20 @@ export default function HomeScreen() {
               : <Text style={styles.summaryCount}>{shiftCounts?.completed ?? '—'}</Text>}
           </Pressable>
         </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityHint="Opens your shifts"
+          style={styles.approvedCard}
+          onPress={() => router.push('/(tabs)/profile/my-shifts')}>
+          <View style={styles.approvedCardLeft}>
+            <MaterialIcons name="event-available" size={23} color={FORM_PRIMARY} />
+            <View style={styles.approvedCopy}>
+              <Text style={styles.summaryLabel}>Shifts</Text>
+              <Text style={styles.approvedHint}>View pending, approved, and rejected per-diem shifts</Text>
+            </View>
+          </View>
+          <MaterialIcons name="chevron-right" size={24} color="#98a2b3" />
+        </Pressable>
       </ScrollView>
       <Modal
         transparent
@@ -595,6 +624,22 @@ const styles = StyleSheet.create({
   summaryLabel: { color: '#475467', fontSize: 13, fontWeight: '600' },
   summaryCount: { color: '#263341', fontSize: 23, fontWeight: '700' },
   summaryError: { color: '#b42318', fontSize: 13 },
+  approvedCard: {
+    minHeight: 72,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: 13,
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#e7edf3',
+    elevation: 1,
+  },
+  approvedCardLeft: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  approvedCopy: { flex: 1, gap: 2 },
+  approvedHint: { color: '#667085', fontSize: 12 },
   shiftList: { gap: 12 },
   card: { padding: 16, gap: 14, borderRadius: 14, backgroundColor: '#fff', borderWidth: 1, borderColor: '#e7edf3', elevation: 1 },
   cardHeading: { flexDirection: 'row', alignItems: 'center', gap: 12 },
@@ -602,6 +647,8 @@ const styles = StyleSheet.create({
   skeletonIcon: { width: 44, height: 44, borderRadius: 13 },
   facilityDetails: { flex: 1, gap: 3 },
   facilityName: { color: '#263341', fontSize: 16, fontWeight: '700' },
+  facilityNameLink: { color: FORM_PRIMARY, fontSize: 16, fontWeight: '700', textDecorationLine: 'underline' },
+  facilityAddress: { color: '#667085', fontSize: 12, lineHeight: 16 },
   position: { color: '#667085', fontSize: 13 },
   detailRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
   detailText: { color: '#475467', fontSize: 13 },

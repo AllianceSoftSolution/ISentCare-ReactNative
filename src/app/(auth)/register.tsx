@@ -409,6 +409,26 @@ export default function RegisterScreen() {
             if (draft.phone) setPhone(draft.phone);
             setAccountCreated(true);
             setVerificationEmail(draft.email);
+            // Always restore the OTP panel — accountCreated without otpSent left users stuck
+            // on locked Create Account with no verification field after app restart.
+            setOtpSent(true);
+            setPassword('');
+            setConfirmPassword('');
+            try {
+              await requestSignupOtp(draft.email, draft.phone);
+              if (!active) return;
+              startOtpCountdown();
+              setError(null);
+            } catch (resumeOtpError) {
+              if (!active) return;
+              setError(
+                resumeOtpError instanceof Error
+                  ? resumeOtpError.message
+                  : 'Could not resend the verification code. Tap Resend to try again.',
+              );
+              setOtpExpiresAt(Date.now());
+              setOtpRemainingSeconds(0);
+            }
           }
         }
       } catch {
@@ -530,27 +550,37 @@ export default function RegisterScreen() {
     setPhoneError(null);
     setError(null);
 
-    if (!email.trim() || !phone.trim() || !password) {
-      setError('Enter your email, phone number, and password.');
+    if (!email.trim() || !phone.trim()) {
+      setError('Enter your email and phone number.');
       return;
     }
     if (!isValidUsPhone(phone)) {
       setPhoneError(US_PHONE_ERROR);
       return;
     }
-    if (password.length < 8) {
-      setError('Password must be at least 8 characters.');
-      return;
+
+    // Password is only required for the first create. After resume the account
+    // already exists — do not block OTP verification on empty locked password fields.
+    if (!accountCreated) {
+      if (!password) {
+        setError('Enter your email, phone number, and password.');
+        return;
+      }
+      if (password.length < 8) {
+        setError('Password must be at least 8 characters.');
+        return;
+      }
+      if (/^\d+$/.test(password)) {
+        setError('Password cannot be entirely numeric.');
+        return;
+      }
+      // Never call signup APIs until passwords match — mismatch must not create a user.
+      if (password !== confirmPassword) {
+        setError('Passwords do not match.');
+        return;
+      }
     }
-    if (/^\d+$/.test(password)) {
-      setError('Password cannot be entirely numeric.');
-      return;
-    }
-    // Never call signup APIs until passwords match — mismatch must not create a user.
-    if (password !== confirmPassword) {
-      setError('Passwords do not match.');
-      return;
-    }
+
     if (otpSent && otpRemainingSeconds === 0) {
       setError('Your verification code has expired. Request a new code to continue.');
       return;
@@ -710,11 +740,12 @@ export default function RegisterScreen() {
     const focusTimer = setTimeout(() => {
       focusField('verificationCode');
       otpInputRef.current?.focus();
+      scrollFieldIntoView('verificationCode', { belowGap: 110 });
     }, 220);
     return () => {
       clearTimeout(focusTimer);
     };
-  }, [otpSent, step, focusField]);
+  }, [otpSent, step, focusField, scrollFieldIntoView]);
 
   const showFieldError = (message: string) => {
     setError(message);
@@ -730,8 +761,19 @@ export default function RegisterScreen() {
       router.replace('/(auth)/get-started');
       return;
     }
+    // Waiting for email OTP — allow leaving; draft keeps accountCreated so resume works.
+    if (accountLocked && otpSent) {
+      if (router.canGoBack()) {
+        router.back();
+        return;
+      }
+      router.replace('/(auth)/get-started');
+      return;
+    }
     if (accountLocked) {
-      setError('Your account is already created. Enter the verification code to continue.');
+      setOtpSent(true);
+      setError('Enter the verification code sent to your email, or tap Resend for a new code.');
+      void onResendSignupOtp();
       return;
     }
     if (router.canGoBack()) {
@@ -757,12 +799,17 @@ export default function RegisterScreen() {
           ref={scrollRef as never}
           onScroll={onScroll}
           scrollEventThrottle={16}
-          scrollEnabled={step !== 0}
-          bounces={step !== 0}
+          // Keep Create Account static until OTP appears — then allow scroll so the
+          // verification field can sit above the keyboard.
+          scrollEnabled={step !== 0 || otpSent}
+          bounces={step !== 0 || otpSent}
           contentContainerStyle={[
             styles.container,
             step === 0
-              ? styles.createAccountContent
+              ? [
+                  styles.createAccountContent,
+                  otpSent ? { paddingBottom: Platform.OS === 'ios' ? Math.max(bottomInset, 48) : 48 } : null,
+                ]
               : {
                   // Android window already shrinks with the keyboard; only need room for the Save button.
                   paddingBottom: Platform.OS === 'ios' ? Math.max(bottomInset, 48) : 48,
@@ -899,7 +946,13 @@ export default function RegisterScreen() {
                     maxLength={5}
                     editable={!loading && otpRemainingSeconds > 0}
                     returnKeyType="done"
-                    onFocus={onFieldFocus('verificationCode')}
+                    onFocus={() => {
+                      onFieldFocus('verificationCode')();
+                      setTimeout(
+                        () => scrollFieldIntoView('verificationCode', { belowGap: 110 }),
+                        Platform.OS === 'ios' ? 80 : 200,
+                      );
+                    }}
                     onSubmitEditing={submitField('verificationCode', {
                       validate: () => (
                         verificationCode.length === 5

@@ -22,6 +22,7 @@ import { ScreenHeader, ScreenHeaderRefresh } from '@/components/ui/ScreenHeader'
 import useAuthStore from '@/store/authStore';
 import { formatPhoneNumber, phoneDigits } from '@/utils/phone';
 import { secureFileUrl } from '@/utils/secureFileUrl';
+import { formatPunchClockTime } from '@/utils/shiftTime';
 
 const editableSections = new Set(['employment-history', 'education', 'licenses', 'attachments']);
 
@@ -142,6 +143,9 @@ function displayValue(value: unknown, fieldKey?: string): string {
     if (fieldKey === 'phone' || fieldKey === 'telephone') {
       const digits = phoneDigits(text);
       return digits ? formatPhoneNumber(digits) : text;
+    }
+    if (fieldKey === 'punch_in' || fieldKey === 'punch_out') {
+      return formatPunchClockTime(text);
     }
     return text;
   }
@@ -533,9 +537,13 @@ export default function ProfileDetailsScreen() {
                     </View>
                   </View>
                   <View style={styles.punchRow}>
-                    <Text style={styles.punchText}>In {displayValue(record.punch_in) || '—'}</Text>
+                    <Text style={styles.punchText}>
+                      In {formatPunchClockTime(displayValue(record.punch_in, 'punch_in')) || '—'}
+                    </Text>
                     <MaterialIcons name="arrow-forward" size={16} color="#98a2b3" />
-                    <Text style={styles.punchText}>Out {displayValue(record.punch_out) || '—'}</Text>
+                    <Text style={styles.punchText}>
+                      Out {formatPunchClockTime(displayValue(record.punch_out, 'punch_out')) || '—'}
+                    </Text>
                   </View>
                 </View>
               ))}

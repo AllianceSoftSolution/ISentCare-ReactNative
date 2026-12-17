@@ -1,5 +1,15 @@
-import { useEffect, useState } from 'react';
-import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Animated,
+  Easing,
+  Image,
+  Pressable,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { restoreSession } from '@/api/session';
@@ -10,6 +20,11 @@ import {
   PERSONAL_DRAFT_KEY,
 } from '@/utils/registrationDraftKeys';
 import { getLocalStorageItem } from '@/utils/storage';
+
+const LOGO_ASPECT_RATIO = 1280 / 313;
+const LOGO_MAX_WIDTH = 280;
+/** Match get-started — no horizontal nudge. */
+const LOGO_OPTICAL_SHIFT_X = 0;
 
 async function shouldResumeRegistration(): Promise<boolean> {
   try {
@@ -32,9 +47,34 @@ async function shouldResumeRegistration(): Promise<boolean> {
 
 export default function StartupScreen() {
   const router = useRouter();
+  const { width: windowWidth } = useWindowDimensions();
+  const logoWidth = Math.min(LOGO_MAX_WIDTH, Math.max(200, windowWidth - 48));
+  const logoHeight = logoWidth / LOGO_ASPECT_RATIO;
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [resumingRegistration, setResumingRegistration] = useState(false);
+
+  const slide = useRef(new Animated.Value(72)).current;
+  const fade = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    slide.setValue(72);
+    fade.setValue(0);
+    Animated.parallel([
+      Animated.timing(slide, {
+        toValue: 0,
+        duration: 720,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(fade, {
+        toValue: 1,
+        duration: 560,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [fade, slide, attempt]);
 
   useEffect(() => {
     let active = true;
@@ -72,7 +112,7 @@ export default function StartupScreen() {
       }
     };
 
-    const minimumSplashTime = new Promise((resolve) => setTimeout(resolve, 450));
+    const minimumSplashTime = new Promise((resolve) => setTimeout(resolve, 900));
     void initialize();
 
     return () => {
@@ -80,15 +120,25 @@ export default function StartupScreen() {
     };
   }, [attempt, router]);
 
+  const logoMotion = {
+    opacity: fade,
+    transform: [
+      { translateY: slide },
+      { translateX: LOGO_OPTICAL_SHIFT_X },
+    ],
+  };
+
   return (
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.container}>
-        <Image
-          accessibilityLabel="IsentCare Healthcare Staffing"
-          source={require('@/assets/images/isent-care-logo-white.png')}
-          style={styles.logo}
-          resizeMode="contain"
-        />
+        <Animated.View style={[styles.logoWrap, logoMotion]}>
+          <Image
+            accessibilityLabel="IsentCare Healthcare Staffing"
+            source={require('@/assets/images/isent-care-logo-white.png')}
+            style={{ width: logoWidth, height: logoHeight }}
+            resizeMode="contain"
+          />
+        </Animated.View>
         {error ? (
           <View style={styles.errorPanel}>
             <Text style={styles.errorTitle}>We couldn’t check your session</Text>
@@ -117,9 +167,18 @@ export default function StartupScreen() {
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: '#000' },
-  container: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 24, paddingHorizontal: 24 },
-  // Match Flutter splash: square bounds so the full S mark + wordmark fit via contain.
-  logo: { width: 280, height: 280 },
+  container: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 20,
+    paddingHorizontal: 24,
+  },
+  logoWrap: {
+    width: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   loadingText: { color: '#fff', fontSize: 14, fontFamily: 'Poppins' },
   errorPanel: { width: '100%', maxWidth: 400, alignItems: 'center', gap: 12 },
   errorTitle: { color: '#fff', fontSize: 17, fontWeight: '700', textAlign: 'center', fontFamily: 'Poppins' },

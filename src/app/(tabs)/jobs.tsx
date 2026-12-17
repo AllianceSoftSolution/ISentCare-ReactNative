@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from 'react';
 import { useFocusEffect, useRouter } from 'expo-router';
 import {
   ActivityIndicator,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -26,6 +27,7 @@ import {
   mutationConflictMessage,
   shouldDropStaleWorkItem,
 } from '@/utils/mutationConflict';
+import { formatFacilityAddress, openFacilityMap } from '@/utils/facilityLocation';
 
 function JobSkeletonCard() {
   return (
@@ -44,10 +46,24 @@ function JobSkeletonCard() {
 }
 
 function jobType(job: WorkItem) {
-  if (job.fix_time) return 'Fix Term';
-  if (job.tra_assign) return 'TRA Assign';
-  if (job.per_place) return 'Per Place';
-  return 'No Status Available';
+  if (job.fix_time) return 'Fixed Term Contract';
+  if (job.tra_assign) return 'Traveling Assignment';
+  if (job.per_place) return 'Permanent Placement';
+  return '—';
+}
+
+function stripHtml(value?: string | null) {
+  if (!value) return '—';
+  return value
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/p>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim() || '—';
 }
 
 export default function JobsScreen() {
@@ -59,6 +75,7 @@ export default function JobsScreen() {
   const [hasMore, setHasMore] = useState(false);
   const [applyingId, setApplyingId] = useState<number | null>(null);
   const [pendingJob, setPendingJob] = useState<WorkItem | null>(null);
+  const [detailJob, setDetailJob] = useState<WorkItem | null>(null);
   const [successVisible, setSuccessVisible] = useState(false);
   const [applyError, setApplyError] = useState<string | null>(null);
   const page = useRef(1);
@@ -186,7 +203,7 @@ export default function JobsScreen() {
   return (
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.container}>
-        <Text style={styles.title}>Permanent Jobs</Text>
+        <Text style={styles.title}>Permanent / Fixed Term Contract and Travelling Jobs</Text>
         {error && jobs.length === 0 ? (
           <View style={styles.statusPanel}>
             <MaterialIcons name="wifi-off" size={26} color="#b42318" />
@@ -205,7 +222,9 @@ export default function JobsScreen() {
           <View style={styles.statusPanel}>
             <MaterialIcons name="work-off" size={34} color="#98a2b3" />
             <Text style={styles.emptyTitle}>No jobs available</Text>
-            <Text style={styles.mutedText}>New permanent opportunities will appear here.</Text>
+            <Text style={styles.mutedText}>
+              New permanent, fixed term contract, and travelling opportunities will appear here.
+            </Text>
           </View>
         ) : (
           <ScrollView contentContainerStyle={styles.list} showsVerticalScrollIndicator={false}>
@@ -219,22 +238,40 @@ export default function JobsScreen() {
             ) : null}
             {jobs.map((job) => (
               <View key={job.id} style={styles.card}>
-                <View style={styles.cardTop}>
-                  <View style={styles.jobIcon}>
-                    <MaterialIcons name="work-outline" size={22} color={FORM_PRIMARY} />
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityHint="Opens job details"
+                  onPress={() => setDetailJob(job)}>
+                  <View style={styles.cardTop}>
+                    <View style={styles.jobIcon}>
+                      <MaterialIcons name="work-outline" size={22} color={FORM_PRIMARY} />
+                    </View>
+                    <View style={styles.cardHeading}>
+                      <Text style={styles.specialty}>{itemName(job.speciality) || 'Specialty unavailable'}</Text>
+                      <Text style={styles.jobType}>{jobType(job)}</Text>
+                    </View>
                   </View>
-                  <View style={styles.cardHeading}>
-                    <Text style={styles.specialty}>{itemName(job.speciality) || 'Specialty unavailable'}</Text>
-                    <Text style={styles.jobType}>{jobType(job)}</Text>
-                  </View>
-                </View>
-                <Text style={styles.profession}>{itemName(job.profession) || 'Profession unavailable'}</Text>
-                <View style={styles.location}>
+                  <Text style={styles.profession}>{itemName(job.profession) || 'Profession unavailable'}</Text>
+                </Pressable>
+                {job.facility ? (
+                  <Pressable
+                    accessibilityRole="link"
+                    accessibilityHint="Opens facility address in maps"
+                    onPress={() => void openFacilityMap(job.facility_location, job.facility)}>
+                    <Text style={styles.facilityNameLink}>{job.facility}</Text>
+                  </Pressable>
+                ) : null}
+                <Pressable
+                  style={styles.location}
+                  accessibilityRole="link"
+                  onPress={() => void openFacilityMap(job.facility_location, job.facility)}>
                   <MaterialIcons name="place" size={18} color="#667085" />
                   <Text style={styles.locationText}>
-                    {[job.city, job.state].filter(Boolean).join(', ') || 'Location unavailable'}
+                    {formatFacilityAddress(job.facility_location)
+                      || [job.city, job.state].filter(Boolean).join(', ')
+                      || 'Location unavailable'}
                   </Text>
-                </View>
+                </Pressable>
                 <Pressable
                   accessibilityRole="button"
                   style={[styles.applyButton, applyingId === job.id && styles.disabled]}
@@ -260,6 +297,49 @@ export default function JobsScreen() {
           </ScrollView>
         )}
       </View>
+
+      <Modal
+        visible={detailJob != null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setDetailJob(null)}>
+        <View style={styles.detailOverlay}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setDetailJob(null)} />
+          <View style={styles.detailCard}>
+            <View style={styles.detailHeader}>
+              <View style={{ flex: 1 }} />
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Close"
+                hitSlop={8}
+                onPress={() => setDetailJob(null)}>
+                <MaterialIcons name="close" size={22} color="#667085" />
+              </Pressable>
+            </View>
+            <ScrollView style={styles.detailScroll} contentContainerStyle={styles.detailBody}>
+              <DetailRow label="Position" value={itemName(detailJob?.profession) || '—'} />
+              <DetailRow label="Speciality" value={itemName(detailJob?.speciality) || '—'} />
+              <DetailRow label="Type" value={detailJob ? jobType(detailJob) : '—'} />
+              <DetailRow label="City" value={detailJob?.city || '—'} />
+              <DetailRow label="State" value={detailJob?.state || '—'} />
+              <DetailRow label="Duration" value={detailJob?.duration || '—'} />
+              <DetailRow label="Status" value={detailJob?.status || '—'} />
+              <DetailRow label="Job Detail" value={stripHtml(detailJob?.detail)} multiline />
+            </ScrollView>
+            <Pressable
+              accessibilityRole="button"
+              style={[styles.applyButton, applyingId === detailJob?.id && styles.disabled]}
+              disabled={applyingId !== null || !detailJob}
+              onPress={() => {
+                const job = detailJob;
+                setDetailJob(null);
+                if (job) requestApply(job);
+              }}>
+              <Text style={styles.applyText}>Apply</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
 
       <ConfirmModal
         visible={pendingJob != null}
@@ -302,10 +382,27 @@ export default function JobsScreen() {
   );
 }
 
+function DetailRow({
+  label,
+  value,
+  multiline = false,
+}: {
+  label: string;
+  value: string;
+  multiline?: boolean;
+}) {
+  return (
+    <Text style={multiline ? styles.detailMultiline : styles.detailLine}>
+      <Text style={styles.detailLabel}>{label}: </Text>
+      <Text style={styles.detailValue}>{value}</Text>
+    </Text>
+  );
+}
+
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: '#f7f9fc' },
   container: { flex: 1, width: '100%', maxWidth: 760, alignSelf: 'center', paddingHorizontal: 16, paddingTop: 16 },
-  title: { marginBottom: 14, color: '#263341', fontSize: 22, fontWeight: '700' },
+  title: { marginBottom: 14, color: '#263341', fontSize: 20, fontWeight: '700', lineHeight: 26 },
   list: { paddingBottom: 24, gap: 12 },
   card: { padding: 16, gap: 12, borderRadius: 14, backgroundColor: '#fff', borderWidth: 1, borderColor: '#e7edf3', elevation: 1 },
   cardTop: { flexDirection: 'row', alignItems: 'center', gap: 12 },
@@ -315,6 +412,7 @@ const styles = StyleSheet.create({
   specialty: { color: '#263341', fontSize: 16, fontWeight: '700' },
   jobType: { alignSelf: 'flex-start', color: FORM_PRIMARY, fontSize: 12, fontWeight: '700', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 12, backgroundColor: '#eaf3fb' },
   profession: { color: '#475467', fontSize: 14 },
+  facilityNameLink: { color: FORM_PRIMARY, fontSize: 15, fontWeight: '700', textDecorationLine: 'underline' },
   location: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   locationText: { flex: 1, color: '#667085', fontSize: 13 },
   applyButton: { minHeight: 42, alignItems: 'center', justifyContent: 'center', borderRadius: 9, backgroundColor: FORM_PRIMARY },
@@ -328,4 +426,28 @@ const styles = StyleSheet.create({
   inlineError: { alignItems: 'center', padding: 10, borderRadius: 8, backgroundColor: '#fef3f2' },
   retryText: { color: FORM_PRIMARY, fontSize: 14, fontWeight: '700', padding: 8 },
   disabled: { opacity: 0.6 },
+  detailOverlay: {
+    flex: 1,
+    justifyContent: 'center',
+    padding: 20,
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+  },
+  detailCard: {
+    maxHeight: '88%',
+    gap: 14,
+    padding: 18,
+    borderRadius: 16,
+    backgroundColor: '#fff',
+  },
+  detailHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+  },
+  detailScroll: { maxHeight: 420 },
+  detailBody: { gap: 10, paddingBottom: 4 },
+  detailLine: { color: '#344054', fontSize: 15, lineHeight: 22 },
+  detailMultiline: { color: '#344054', fontSize: 15, lineHeight: 22 },
+  detailLabel: { color: '#263341', fontSize: 15, fontWeight: 'bold' },
+  detailValue: { color: '#344054', fontSize: 15, fontWeight: 'normal' },
 });

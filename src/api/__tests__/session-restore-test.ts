@@ -5,6 +5,7 @@
 /* eslint-disable import/first -- jest.mock must run before module under test */
 
 const mockGet = jest.fn();
+const mockPost = jest.fn();
 const mockGetStorageItem = jest.fn();
 const mockSetStorageItem = jest.fn();
 const mockDeleteStorageItem = jest.fn();
@@ -12,7 +13,10 @@ const mockSetAuthToken = jest.fn();
 
 jest.mock('@/api/apiClient', () => ({
   __esModule: true,
-  default: { get: (...args: unknown[]) => mockGet(...args) },
+  default: {
+    get: (...args: unknown[]) => mockGet(...args),
+    post: (...args: unknown[]) => mockPost(...args),
+  },
   setAuthToken: (...args: unknown[]) => mockSetAuthToken(...args),
 }));
 
@@ -31,6 +35,7 @@ describe('restoreSession', () => {
     useAuthStore.setState({ token: null, sessionStatus: 'unknown' });
     mockDeleteStorageItem.mockResolvedValue(undefined);
     mockSetStorageItem.mockResolvedValue(undefined);
+    mockPost.mockResolvedValue({ ok: false, status: 401, data: {} });
   });
 
   test('returns signedOut when no token is stored', async () => {
@@ -65,7 +70,7 @@ describe('restoreSession', () => {
     await expect(restoreSession(true)).resolves.toBe('incomplete');
   });
 
-  test('clears session only on HTTP 401', async () => {
+  test('clears session on HTTP 401 when refresh is unavailable', async () => {
     mockGetStorageItem.mockImplementation(async (key: string) =>
       key === 'accessToken' ? 'tok' : null,
     );
@@ -77,6 +82,32 @@ describe('restoreSession', () => {
     await expect(restoreSession(true)).resolves.toBe('signedOut');
     expect(mockDeleteStorageItem).toHaveBeenCalled();
     expect(useAuthStore.getState().token).toBeNull();
+  });
+
+  test('refreshes access token and restores session after HTTP 401', async () => {
+    mockGetStorageItem.mockImplementation(async (key: string) => {
+      if (key === 'accessToken') return 'expired-access';
+      if (key === 'refreshToken') return 'valid-refresh';
+      return null;
+    });
+    mockGet
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        data: { detail: 'Token is invalid or expired' },
+      })
+      .mockResolvedValueOnce({ ok: true, data: { verified: true } });
+    mockPost.mockResolvedValue({
+      ok: true,
+      data: { access: 'new-access', refresh: 'rotated-refresh' },
+    });
+
+    await expect(restoreSession(true)).resolves.toBe('verified');
+    expect(mockPost).toHaveBeenCalledWith('/users/token/refresh/', { refresh: 'valid-refresh' });
+    expect(mockSetStorageItem).toHaveBeenCalledWith('accessToken', 'new-access');
+    expect(mockSetStorageItem).toHaveBeenCalledWith('refreshToken', 'rotated-refresh');
+    expect(useAuthStore.getState().token).toBe('new-access');
+    expect(mockDeleteStorageItem).not.toHaveBeenCalledWith('accessToken');
   });
 
   test('does not clear session on HTML 502 gateway page', async () => {

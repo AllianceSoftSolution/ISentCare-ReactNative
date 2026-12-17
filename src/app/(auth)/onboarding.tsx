@@ -966,6 +966,8 @@ export default function OnboardingScreen() {
   }, [draftJson, draftLoaded, draftStorageKey, draftUserId]);
 
   const loadCatalogs = useCallback(async () => {
+    setCatalogLoading(true);
+    setCatalogError(null);
     try {
       const [professionResponse, stateResponse, countryResponse] = await Promise.all([
         apiClient.get<Option[] | { results?: Option[] }>('/professions/?page=1&page_size=100'),
@@ -1022,14 +1024,13 @@ export default function OnboardingScreen() {
 
   useEffect(() => {
     if (!authReady) return;
-    setCatalogLoading(true);
-    const timer = setTimeout(() => void loadCatalogs(), 0);
+    const timer = setTimeout(() => {
+      void loadCatalogs();
+    }, 0);
     return () => clearTimeout(timer);
   }, [authReady, loadCatalogs]);
 
   const retryCatalogs = () => {
-    setCatalogLoading(true);
-    setCatalogError(null);
     void loadCatalogs();
   };
 
@@ -2806,32 +2807,38 @@ export default function OnboardingScreen() {
             Your account is awaiting administrator verification. Please contact an administrator if verification is pending.
           </Text>
         ) : null}
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.sectionNav}>
-          {ONBOARDING_SECTIONS.map((section, index) => (
-            <View key={section.id} style={styles.sectionStep}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={section.title}
-                accessibilityState={{ disabled: index > sectionIndex, selected: index === sectionIndex }}
-                disabled={index > sectionIndex}
-                onPress={() => setSectionIndex(index)}
-                style={[
-                  styles.sectionIcon,
-                  index === sectionIndex && styles.sectionIconActive,
-                  index < sectionIndex && styles.sectionIconComplete,
-                ]}>
-                <MaterialIcons
-                  name={SECTION_ICONS[section.id]}
-                  size={19}
-                  color={index === sectionIndex ? '#fff' : index < sectionIndex ? FORM_PRIMARY : '#7b8490'}
-                />
-              </Pressable>
-              {index < ONBOARDING_SECTIONS.length - 1 ? (
-                <View style={[styles.sectionConnector, index < sectionIndex && styles.sectionConnectorComplete]} />
-              ) : null}
-            </View>
-          ))}
-        </ScrollView>
+        <View style={styles.sectionNavWrap}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.sectionNavScroll}
+            contentContainerStyle={styles.sectionNav}>
+            {ONBOARDING_SECTIONS.map((section, index) => (
+              <View key={section.id} style={styles.sectionStep}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={section.title}
+                  accessibilityState={{ disabled: index > sectionIndex, selected: index === sectionIndex }}
+                  disabled={index > sectionIndex}
+                  onPress={() => setSectionIndex(index)}
+                  style={[
+                    styles.sectionIcon,
+                    index === sectionIndex && styles.sectionIconActive,
+                    index < sectionIndex && styles.sectionIconComplete,
+                  ]}>
+                  <MaterialIcons
+                    name={SECTION_ICONS[section.id]}
+                    size={19}
+                    color={index === sectionIndex ? '#fff' : index < sectionIndex ? FORM_PRIMARY : '#7b8490'}
+                  />
+                </Pressable>
+                {index < ONBOARDING_SECTIONS.length - 1 ? (
+                  <View style={[styles.sectionConnector, index < sectionIndex && styles.sectionConnectorComplete]} />
+                ) : null}
+              </View>
+            ))}
+          </ScrollView>
+        </View>
         {error ? (
           <Text accessibilityLiveRegion="polite" style={styles.error}>
             {error}
@@ -3065,8 +3072,20 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(247,249,252,0.88)',
   },
   submittingText: { color: '#263341', fontSize: 15, fontWeight: '600' },
-  container: { width: '100%', maxWidth: 760, alignSelf: 'center', padding: 20, gap: Spacing.three, flexGrow: 1 },
+  container: {
+    width: '100%',
+    maxWidth: 760,
+    alignSelf: 'center',
+    padding: 20,
+    gap: Spacing.two,
+    flexGrow: 1,
+    justifyContent: 'flex-start',
+  },
   title: { fontSize: 22, color: '#263341', fontWeight: '700' },
+  // Keep the stepper from expanding on short steps (Resume / Emergency), which
+  // previously left a large empty gap above the content card.
+  sectionNavWrap: { alignSelf: 'stretch', maxHeight: 44 },
+  sectionNavScroll: { flexGrow: 0 },
   sectionNav: { alignItems: 'center', paddingVertical: Spacing.one },
   sectionStep: { flexDirection: 'row', alignItems: 'center' },
   sectionIcon: {
@@ -3094,7 +3113,7 @@ const styles = StyleSheet.create({
   switchLabel: { color: '#344054', fontSize: 14, fontWeight: '600' },
   button: { minHeight: 50, backgroundColor: FORM_PRIMARY, paddingVertical: Spacing.three, borderRadius: Spacing.two, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: Spacing.two },
   buttonText: { color: '#fff', fontSize: 15, fontWeight: '700' },
-  navigationButtons: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.one, marginTop: Spacing.two },
+  navigationButtons: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.one, marginTop: Spacing.one },
   navigationButton: { flex: 1, paddingHorizontal: 6, marginTop: 0, minHeight: 44 },
   saveNavigationButton: { flex: 1.35 },
   nextButton: { flex: 0, minWidth: 92, minHeight: 44, paddingHorizontal: Spacing.two, paddingVertical: Spacing.two },

@@ -6,6 +6,7 @@ import { Spacing } from '@/constants/theme';
 type ImageSourceSheetProps = {
   visible: boolean;
   title?: string;
+  subtitle?: string;
   onClose: () => void;
   onTakePhoto: () => void;
   onChooseLibrary: () => void;
@@ -19,6 +20,7 @@ type ImageSourceSheetProps = {
 export function ImageSourceSheet({
   visible,
   title = 'Add ID image',
+  subtitle = 'Choose how you want to add your ID photo.',
   onClose,
   onTakePhoto,
   onChooseLibrary,
@@ -41,7 +43,7 @@ export function ImageSourceSheet({
         <View style={styles.sheet}>
           <View style={styles.handle} />
           <Text style={styles.title}>{title}</Text>
-          <Text style={styles.subtitle}>Choose how you want to add your ID photo.</Text>
+          <Text style={styles.subtitle}>{subtitle}</Text>
 
           <Pressable
             accessibilityRole="button"

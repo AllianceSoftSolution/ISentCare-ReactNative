@@ -1,8 +1,7 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -21,6 +20,7 @@ import {
   mutationConflictMessage,
   shouldDropStaleWorkItem,
 } from '@/utils/mutationConflict';
+import { openFacilityMap, type FacilityLocation } from '@/utils/facilityLocation';
 
 export default function ShiftDetailsScreen() {
   const router = useRouter();
@@ -30,11 +30,20 @@ export default function ShiftDetailsScreen() {
     date: string;
     timing: string;
     price: string;
+    address?: string;
+    latitude?: string;
+    longitude?: string;
   }>();
   const [loading, setLoading] = useState(false);
   const [confirmVisible, setConfirmVisible] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successVisible, setSuccessVisible] = useState(false);
+
+  const facilityLocation = useMemo<FacilityLocation>(() => ({
+    formatted: params.address || null,
+    latitude: params.latitude || null,
+    longitude: params.longitude || null,
+  }), [params.address, params.latitude, params.longitude]);
 
   const requestPick = () => {
     const shiftId = Number(params.id);
@@ -100,7 +109,21 @@ export default function ShiftDetailsScreen() {
           <View style={styles.facilityIcon}>
             <MaterialIcons name="local-hospital" size={26} color={FORM_PRIMARY} />
           </View>
-          <Text style={styles.facility}>{params.facility || 'Facility'}</Text>
+          <Pressable
+            accessibilityRole="link"
+            accessibilityHint="Opens facility address in maps"
+            onPress={() => void openFacilityMap(facilityLocation, params.facility)}>
+            <Text style={styles.facilityLink}>{params.facility || 'Facility'}</Text>
+          </Pressable>
+          {params.address ? (
+            <Pressable
+              accessibilityRole="link"
+              onPress={() => void openFacilityMap(facilityLocation, params.facility)}>
+              <Text style={styles.address}>{params.address}</Text>
+            </Pressable>
+          ) : (
+            <Text style={styles.addressMuted}>Address unavailable</Text>
+          )}
           <Text style={styles.status}>Available</Text>
           <View style={styles.infoRow}>
             <MaterialIcons name="event" size={20} color={FORM_PRIMARY} />
@@ -116,16 +139,13 @@ export default function ShiftDetailsScreen() {
           </View>
         </View>
 
-        <View
-          accessible
-          accessibilityLabel="Static map preview; it does not show the shift's precise location"
-          style={styles.map}>
-          <Image
-            source={require('../../../assets/images/map.png')}
-            resizeMode="stretch"
-            style={styles.mapImage}
-          />
-        </View>
+        <Pressable
+          accessibilityRole="button"
+          style={styles.mapButton}
+          onPress={() => void openFacilityMap(facilityLocation, params.facility)}>
+          <MaterialIcons name="map" size={22} color={FORM_PRIMARY} />
+          <Text style={styles.mapButtonText}>Open in Maps</Text>
+        </Pressable>
 
         {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
         <Pressable
@@ -147,12 +167,24 @@ const styles = StyleSheet.create({
   content: { width: '100%', maxWidth: 720, alignSelf: 'center', padding: 20, gap: 16 },
   card: { alignItems: 'center', gap: 14, padding: 20, borderRadius: 16, backgroundColor: '#fff', borderWidth: 1, borderColor: '#e7edf3' },
   facilityIcon: { width: 52, height: 52, alignItems: 'center', justifyContent: 'center', borderRadius: 16, backgroundColor: '#eaf3fb' },
-  facility: { color: '#263341', fontSize: 19, fontWeight: '700', textAlign: 'center' },
+  facilityLink: { color: FORM_PRIMARY, fontSize: 19, fontWeight: '700', textAlign: 'center', textDecorationLine: 'underline' },
+  address: { color: '#475467', fontSize: 14, textAlign: 'center', lineHeight: 20 },
+  addressMuted: { color: '#98a2b3', fontSize: 13, textAlign: 'center' },
   status: { color: '#067647', fontSize: 13, fontWeight: '700', textTransform: 'uppercase' },
   infoRow: { width: '100%', flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8, borderTopWidth: 1, borderTopColor: '#f0f2f5' },
   infoText: { color: '#344054', fontSize: 15 },
-  map: { height: 260, overflow: 'hidden', borderRadius: 16, backgroundColor: '#e7f0e5' },
-  mapImage: { width: '100%', height: '100%' },
+  mapButton: {
+    minHeight: 48,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: FORM_PRIMARY,
+    backgroundColor: '#fff',
+  },
+  mapButtonText: { color: FORM_PRIMARY, fontSize: 15, fontWeight: '700' },
   error: { padding: 12, borderRadius: 8, color: '#b42318', backgroundColor: '#fef3f2', fontSize: 14 },
   pickButton: { minHeight: 50, alignItems: 'center', justifyContent: 'center', borderRadius: 10, backgroundColor: FORM_PRIMARY },
   pickButtonText: { color: '#fff', fontSize: 15, fontWeight: '700' },

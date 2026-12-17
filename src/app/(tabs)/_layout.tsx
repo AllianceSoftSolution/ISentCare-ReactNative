@@ -122,6 +122,14 @@ export default function TabsLayout() {
       />
       <Tabs.Screen
         name="profile"
+        listeners={{
+          tabPress: (event) => {
+            // Always open the profile root — nested screens (my-shifts, settings)
+            // must not keep the tab "stuck" on a child route.
+            event.preventDefault();
+            router.navigate('/(tabs)/profile');
+          },
+        }}
         options={{
           title: 'Profile',
           tabBarIcon: ({ color }) => <MaterialIcons name="person" size={24} color={color as string} />,

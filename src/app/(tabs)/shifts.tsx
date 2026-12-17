@@ -1,5 +1,5 @@
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState, type ElementRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   PanResponder,
@@ -30,6 +30,7 @@ import {
   mutationConflictMessage,
   shouldDropStaleWorkItem,
 } from '@/utils/mutationConflict';
+import { formatFacilityAddress, openFacilityMap } from '@/utils/facilityLocation';
 
 type ShiftTab = 'available' | 'completed';
 
@@ -58,45 +59,101 @@ function ShiftSkeletonCard() {
   );
 }
 
+function clampMiles(value: number) {
+  return Math.max(0, Math.min(100, Math.round(value)));
+}
+
 function DistanceSlider({ value, onChange }: { value: number; onChange: (value: number) => void }) {
-  const [trackWidth, setTrackWidth] = useState(1);
+  // Local value while dragging so parent list reloads cannot fight the thumb.
+  const [displayValue, setDisplayValue] = useState(value);
+  const dragging = useRef(false);
+  const trackWidth = useRef(1);
+  const trackPageX = useRef(0);
+  const trackRef = useRef<View>(null);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+
+  useEffect(() => {
+    if (!dragging.current) setDisplayValue(value);
+  }, [value]);
+
+  const valueFromPageX = useCallback((pageX: number) => {
+    const width = Math.max(1, trackWidth.current);
+    return clampMiles(((pageX - trackPageX.current) / width) * 100);
+  }, []);
+
+  const displayRef = useRef(displayValue);
+  displayRef.current = displayValue;
 
   const panResponder = useMemo(
     () =>
       PanResponder.create({
         onStartShouldSetPanResponder: () => true,
         onMoveShouldSetPanResponder: () => true,
-        onPanResponderGrant: (event) =>
-          onChange(Math.max(0, Math.min(100, Math.round((event.nativeEvent.locationX / trackWidth) * 100)))),
-        onPanResponderMove: (event) =>
-          onChange(Math.max(0, Math.min(100, Math.round((event.nativeEvent.locationX / trackWidth) * 100)))),
+        onPanResponderTerminationRequest: () => false,
+        onShouldBlockNativeResponder: () => true,
+        onPanResponderGrant: (event) => {
+          dragging.current = true;
+          const { pageX, locationX } = event.nativeEvent;
+          // Sync estimate first so move events don't wait on measureInWindow.
+          trackPageX.current = pageX - locationX;
+          trackRef.current?.measureInWindow((x, _y, width) => {
+            trackPageX.current = x;
+            trackWidth.current = Math.max(1, width);
+          });
+          const next = valueFromPageX(pageX);
+          displayRef.current = next;
+          setDisplayValue(next);
+        },
+        onPanResponderMove: (event) => {
+          if (!dragging.current) return;
+          const next = valueFromPageX(event.nativeEvent.pageX);
+          displayRef.current = next;
+          setDisplayValue(next);
+        },
+        onPanResponderRelease: (event) => {
+          const next = valueFromPageX(event.nativeEvent.pageX);
+          displayRef.current = next;
+          setDisplayValue(next);
+          dragging.current = false;
+          onChangeRef.current(next);
+        },
+        onPanResponderTerminate: () => {
+          dragging.current = false;
+          onChangeRef.current(displayRef.current);
+        },
       }),
-    [onChange, trackWidth],
+    [valueFromPageX],
   );
 
   return (
     <View style={styles.distancePanel}>
       <View style={styles.distanceHeading}>
         <Text style={styles.distanceTitle}>Distance</Text>
-        <Text style={styles.distanceValue}>{value} miles</Text>
+        <Text style={styles.distanceValue}>{displayValue} miles</Text>
       </View>
       <View
+        ref={trackRef}
         accessible
         accessibilityRole="adjustable"
         accessibilityLabel="Maximum distance in miles"
-        accessibilityValue={{ min: 0, max: 100, now: value }}
+        accessibilityValue={{ min: 0, max: 100, now: displayValue }}
         accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
-        onAccessibilityAction={(event) =>
-          onChange(Math.max(0, Math.min(100, value + (event.nativeEvent.actionName === 'increment' ? 1 : -1))))
-        }
+        onAccessibilityAction={(event) => {
+          const next = clampMiles(
+            displayValue + (event.nativeEvent.actionName === 'increment' ? 1 : -1),
+          );
+          setDisplayValue(next);
+          onChange(next);
+        }}
         onLayout={(event) => {
-          setTrackWidth(event.nativeEvent.layout.width);
+          trackWidth.current = Math.max(1, event.nativeEvent.layout.width);
         }}
         {...panResponder.panHandlers}
         style={styles.sliderTrack}>
-        <View style={styles.sliderBase} />
-        <View style={[styles.sliderFill, { width: `${value}%` }]} />
-        <View style={[styles.sliderThumb, { left: `${value}%` }]} />
+        <View style={styles.sliderBase} pointerEvents="none" />
+        <View style={[styles.sliderFill, { width: `${displayValue}%` }]} pointerEvents="none" />
+        <View style={[styles.sliderThumb, { left: `${displayValue}%` }]} pointerEvents="none" />
       </View>
       <View style={styles.sliderLabels}>
         <Text style={styles.sliderLabel}>0 mi</Text>
@@ -136,31 +193,19 @@ export default function ShiftsScreen() {
   const availableMoreBusy = useRef(false);
   const completedMoreBusy = useRef(false);
   const applyBusy = useRef(false);
-  const pagerRef = useRef<ElementRef<typeof ScrollView>>(null);
-  const [pageWidth, setPageWidth] = useState(0);
-  const ignorePagerSync = useRef(false);
-
-  const goToTab = useCallback((next: ShiftTab, animated = true) => {
+  // Tabs switch only via the header buttons — no horizontal swipe pager,
+  // so dragging the Miles filter cannot accidentally open Completed.
+  const goToTab = useCallback((next: ShiftTab) => {
     setTab(next);
-    if (pageWidth <= 0) return;
-    ignorePagerSync.current = true;
-    pagerRef.current?.scrollTo({
-      x: (next === 'available' ? 0 : 1) * pageWidth,
-      animated,
-    });
-    // Avoid onMomentumScrollEnd flipping the tab back after a programmatic jump.
-    requestAnimationFrame(() => {
-      ignorePagerSync.current = false;
-    });
-  }, [pageWidth]);
+  }, []);
 
   useEffect(() => {
-    if (requestedTab) goToTab(requestedTab, false);
+    if (requestedTab) goToTab(requestedTab);
   }, [requestedTab, goToTab]);
 
   useFocusEffect(
     useCallback(() => {
-      if (requestedTab) goToTab(requestedTab, false);
+      if (requestedTab) goToTab(requestedTab);
     }, [requestedTab, goToTab]),
   );
 
@@ -349,6 +394,7 @@ export default function ShiftsScreen() {
   };
 
   const openDetails = (shift: WorkItem) => {
+    const location = shift.facility_location;
     router.push({
       pathname: '/(tabs)/shift-details',
       params: {
@@ -357,6 +403,9 @@ export default function ShiftsScreen() {
         date: shift.start_date ?? '',
         timing: formatShiftTiming(shift.timing),
         price: formatMoney(getShiftPayRate(shift)),
+        address: formatFacilityAddress(location),
+        latitude: location?.latitude != null ? String(location.latitude) : '',
+        longitude: location?.longitude != null ? String(location.longitude) : '',
       },
     });
   };
@@ -467,7 +516,7 @@ export default function ShiftsScreen() {
     const emptyCopy = type === 'completed' ? completedEmptyCopy() : null;
 
     return (
-      <View style={[styles.page, pageWidth > 0 && { width: pageWidth }]}>
+      <View style={styles.page}>
         {type === 'available' ? <DistanceSlider value={distance} onChange={setDistance} /> : null}
         {type === 'completed' ? renderCompletedFilters() : null}
         {error && shifts.length === 0 ? (
@@ -519,8 +568,28 @@ export default function ShiftsScreen() {
                       <MaterialIcons name="local-hospital" size={21} color={FORM_PRIMARY} />
                     </View>
                     <View style={styles.cardHeading}>
-                      <Text style={styles.facilityName}>{shift.facility || 'Facility'}</Text>
+                      <Pressable
+                        accessibilityRole="link"
+                        accessibilityHint="Opens facility address in maps"
+                        onPress={(event) => {
+                          event.stopPropagation();
+                          void openFacilityMap(shift.facility_location, shift.facility);
+                        }}>
+                        <Text style={styles.facilityNameLink}>{shift.facility || 'Facility'}</Text>
+                      </Pressable>
                       <Text style={styles.position}>{typeof shift.profession === 'string' ? shift.profession : shift.profession?.name || 'Per diem shift'}</Text>
+                      {formatFacilityAddress(shift.facility_location) ? (
+                        <Pressable
+                          accessibilityRole="link"
+                          onPress={(event) => {
+                            event.stopPropagation();
+                            void openFacilityMap(shift.facility_location, shift.facility);
+                          }}>
+                          <Text style={styles.facilityAddress}>
+                            {formatFacilityAddress(shift.facility_location)}
+                          </Text>
+                        </Pressable>
+                      ) : null}
                     </View>
                   </View>
                   <View style={styles.detailsRow}>
@@ -550,7 +619,21 @@ export default function ShiftsScreen() {
                       <MaterialIcons name="task-alt" size={21} color={FORM_PRIMARY} />
                     </View>
                     <View style={styles.cardHeading}>
-                      <Text style={styles.facilityName}>{shift.facility || 'Facility'}</Text>
+                      <Pressable
+                        accessibilityRole="link"
+                        accessibilityHint="Opens facility address in maps"
+                        onPress={() => void openFacilityMap(shift.facility_location, shift.facility)}>
+                        <Text style={styles.facilityNameLink}>{shift.facility || 'Facility'}</Text>
+                      </Pressable>
+                      {formatFacilityAddress(shift.facility_location) ? (
+                        <Pressable
+                          accessibilityRole="link"
+                          onPress={() => void openFacilityMap(shift.facility_location, shift.facility)}>
+                          <Text style={styles.facilityAddress}>
+                            {formatFacilityAddress(shift.facility_location)}
+                          </Text>
+                        </Pressable>
+                      ) : null}
                     </View>
                   </View>
                   <View style={styles.detailsRow}>
@@ -598,37 +681,8 @@ export default function ShiftsScreen() {
             </Pressable>
           ))}
         </View>
-        <View
-          style={styles.pager}
-          onLayout={(event) => {
-            const width = event.nativeEvent.layout.width;
-            if (width > 0 && width !== pageWidth) {
-              setPageWidth(width);
-              requestAnimationFrame(() => {
-                pagerRef.current?.scrollTo({
-                  x: (tab === 'available' ? 0 : 1) * width,
-                  animated: false,
-                });
-              });
-            }
-          }}>
-          <ScrollView
-            ref={pagerRef}
-            horizontal
-            pagingEnabled
-            bounces={false}
-            decelerationRate="fast"
-            showsHorizontalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
-            style={styles.pager}
-            onMomentumScrollEnd={(event) => {
-              if (ignorePagerSync.current || pageWidth <= 0) return;
-              const index = Math.round(event.nativeEvent.contentOffset.x / pageWidth);
-              setTab(index === 0 ? 'available' : 'completed');
-            }}>
-            {renderTabBody('available')}
-            {renderTabBody('completed')}
-          </ScrollView>
+        <View style={styles.pager}>
+          {renderTabBody(tab)}
         </View>
       </View>
       <ConfirmModal
@@ -677,7 +731,7 @@ const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: '#f7f9fc' },
   container: { flex: 1, width: '100%', maxWidth: 760, alignSelf: 'center', paddingHorizontal: 16, paddingTop: 12 },
   pager: { flex: 1 },
-  page: { flex: 1 },
+  page: { flex: 1, width: '100%' },
   tabs: { flexDirection: 'row', borderBottomWidth: 1, borderColor: '#e4e7ec' },
   tab: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 46, borderBottomWidth: 2, borderBottomColor: 'transparent' },
   activeTab: { borderBottomColor: FORM_PRIMARY },
@@ -715,6 +769,8 @@ const styles = StyleSheet.create({
   skeletonIcon: { width: 42, height: 42, borderRadius: 12 },
   cardHeading: { flex: 1, gap: 3 },
   facilityName: { color: '#263341', fontSize: 16, fontWeight: '700' },
+  facilityNameLink: { color: FORM_PRIMARY, fontSize: 16, fontWeight: '700', textDecorationLine: 'underline' },
+  facilityAddress: { color: '#667085', fontSize: 12, lineHeight: 16 },
   position: { color: '#667085', fontSize: 13 },
   detailsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 18 },
   detail: { flexDirection: 'row', alignItems: 'center', gap: 6 },

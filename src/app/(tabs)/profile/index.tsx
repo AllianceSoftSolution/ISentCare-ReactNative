@@ -22,7 +22,8 @@ type ProfileSummary = {
 
 const profileOptions = [
   { section: 'my-profile', title: 'My Profile', icon: 'person-outline' },
-  { section: 'my-shifts', title: 'My Shifts', icon: 'event-note' },
+  { section: 'my-shifts', title: 'Shifts', icon: 'event-available' },
+  { section: 'my-approved-jobs', title: 'My Jobs', icon: 'work-outline' },
   { section: 'timesheets', title: 'TimeSheets', icon: 'access-time' },
   { section: 'earnings', title: 'My Earnings', icon: 'attach-money' },
   { section: 'support', title: 'Support', icon: 'headset-mic' },
@@ -139,6 +140,8 @@ export default function ProfileScreen() {
   const navigateTo = (section: (typeof profileOptions)[number]['section']) => {
     if (section === 'my-shifts') {
       router.push('/(tabs)/profile/my-shifts');
+    } else if (section === 'my-approved-jobs') {
+      router.push('/(tabs)/profile/my-approved-jobs');
     } else if (section === 'settings') {
       router.push('/(tabs)/profile/account-settings' as Href);
     } else if (

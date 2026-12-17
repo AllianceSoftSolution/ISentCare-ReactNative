@@ -27,7 +27,22 @@ async function canUseSecureStore() {
 
 export async function getStorageItem(key: string): Promise<string | null> {
   if (await canUseSecureStore()) {
-    return SecureStore.getItemAsync(key);
+    const secureValue = await SecureStore.getItemAsync(key);
+    if (secureValue != null) return secureValue;
+
+    // Migrate tokens written to AsyncStorage when SecureStore was unavailable
+    // (common cause of "signed out after swipe" — process restarts read SecureStore only).
+    try {
+      const asyncValue = await AsyncStorage.getItem(key);
+      if (asyncValue != null) {
+        await SecureStore.setItemAsync(key, asyncValue);
+        await AsyncStorage.removeItem(key);
+        return asyncValue;
+      }
+    } catch {
+      // Ignore migration failures and treat as missing.
+    }
+    return null;
   }
   return AsyncStorage.getItem(key);
 }
@@ -35,6 +50,8 @@ export async function getStorageItem(key: string): Promise<string | null> {
 export async function setStorageItem(key: string, value: string): Promise<void> {
   if (await canUseSecureStore()) {
     await SecureStore.setItemAsync(key, value);
+    // Avoid leaving a stale AsyncStorage copy that could confuse future reads.
+    await AsyncStorage.removeItem(key).catch(() => undefined);
     return;
   }
   await AsyncStorage.setItem(key, value);
@@ -43,6 +60,7 @@ export async function setStorageItem(key: string, value: string): Promise<void> 
 export async function deleteStorageItem(key: string): Promise<void> {
   if (await canUseSecureStore()) {
     await SecureStore.deleteItemAsync(key);
+    await AsyncStorage.removeItem(key).catch(() => undefined);
     return;
   }
   await AsyncStorage.removeItem(key);

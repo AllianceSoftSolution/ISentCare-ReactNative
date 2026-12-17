@@ -30,13 +30,22 @@ const professionalApiClient = create({
 
 let signingOutForAuth = false;
 
+function isRefreshTokenRequest(url: unknown) {
+  return typeof url === 'string' && url.includes('/users/token/refresh/');
+}
+
 async function forceSignOutToLogin() {
   if (signingOutForAuth) return;
   signingOutForAuth = true;
   try {
     // Dynamic import avoids a circular dependency with session.ts.
-    const { clearSession } = await import('./session');
-    await clearSession();
+    const { recoverSessionAfterUnauthorized } = await import('./session');
+    const recovered = await recoverSessionAfterUnauthorized();
+    if (recovered) {
+      // Access token renewed — keep the user signed in. The failed request may
+      // still need a retry from the screen, but credentials stay on disk.
+      return;
+    }
     try {
       // Dynamic import keeps expo-router out of the API module graph at boot.
       const { router } = await import('expo-router');
@@ -72,8 +81,11 @@ for (const client of [apiClient, professionalApiClient]) {
 
   client.addResponseTransform((response) => {
     const hadToken = Boolean(useAuthStore.getState().token);
-    // Only clear the session on HTTP 401. HTML 403/5xx gateway pages are not
-    // proof that the JWT is invalid and must not force sign-out mid-flow.
+    const requestUrl = (response.config as { url?: string } | undefined)?.url;
+    // Refresh failures must not recursively trigger another refresh/sign-out loop.
+    if (isRefreshTokenRequest(requestUrl)) return;
+    // Only clear the session on HTTP 401 after refresh fails. HTML 403/5xx
+    // gateway pages are not proof that the JWT is invalid.
     if (hadToken && response.status === 401) {
       void forceSignOutToLogin();
     }

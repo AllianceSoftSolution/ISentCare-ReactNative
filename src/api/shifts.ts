@@ -1,5 +1,6 @@
 import { professionalApiClient } from '@/api/apiClient';
 import { formatApiFailure } from '@/api/work';
+import type { FacilityLocation } from '@/utils/facilityLocation';
 
 export type TodayShift = {
   id: number;
@@ -10,12 +11,13 @@ export type TodayShift = {
   timing: string;
   position: string;
   facility: string;
+  facility_location?: FacilityLocation | null;
   state: string;
   pay_rate: number | string | null;
 };
 
-/** Matches Shift.calculate_duration(): break only applies at/after 30 minutes. */
-export const BREAK_DEDUCTION_MIN_MS = 30 * 60 * 1000;
+/** Matches Shift.calculate_duration(): break only applies at/after 6 hours. */
+export const BREAK_DEDUCTION_MIN_MS = 6 * 60 * 60 * 1000;
 
 export function isBreakDeductionEligible(
   shift: Pick<TodayShift, 'punch_in'>,

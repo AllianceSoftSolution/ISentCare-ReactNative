@@ -1,5 +1,6 @@
 import { professionalApiClient } from '@/api/apiClient';
 import { looksLikeHtml } from '@/utils/apiErrors';
+import type { FacilityLocation } from '@/utils/facilityLocation';
 
 export type WorkItem = {
   id: number;
@@ -11,10 +12,14 @@ export type WorkItem = {
   pay?: number | string | null;
   facility?: string | null;
   facility_id?: number | null;
+  facility_location?: FacilityLocation | null;
   profession?: string | { name?: string } | null;
   speciality?: string | { name?: string } | null;
   state?: string | null;
   city?: string | null;
+  duration?: string | null;
+  detail?: string | null;
+  status?: string | null;
   fix_time?: boolean;
   tra_assign?: boolean;
   per_place?: boolean;
@@ -188,10 +193,40 @@ export function formatWorkDate(value?: string | null) {
 }
 
 export function formatShiftTiming(value?: string | null) {
-  const timing = value?.toLowerCase() ?? '';
-  if (timing.includes('morning') || timing === 'am') return '7AM-3PM';
-  if (timing.includes('evening') || timing === 'pm') return '3PM-11PM';
-  return '11PM-7AM';
+  const raw = (value ?? '').trim();
+  if (!raw) return '-';
+  const timing = raw.toLowerCase();
+  const AM = '7:00 am - 3:00 pm';
+  const PM = '3:00 pm - 11:00 pm';
+  const NOC = '11:00 pm - 7:00 am';
+  if (
+    timing === 'a' ||
+    timing === 'am' ||
+    timing.includes('morning') ||
+    timing.startsWith('7:00') ||
+    timing === '7am-3pm'
+  ) {
+    return AM;
+  }
+  if (
+    timing === 'p' ||
+    timing === 'pm' ||
+    timing.includes('evening') ||
+    (timing.includes('3:00') && timing.includes('11:00')) ||
+    timing === '3pm-11pm'
+  ) {
+    return PM;
+  }
+  if (
+    timing === 'n' ||
+    timing === 'noc' ||
+    timing.includes('night') ||
+    timing.startsWith('11:00') ||
+    timing === '11pm-7am'
+  ) {
+    return NOC;
+  }
+  return raw;
 }
 
 export function formatMoney(value?: number | string | null) {

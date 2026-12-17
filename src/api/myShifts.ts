@@ -27,9 +27,20 @@ export type MyShiftsPage = {
   hasMore: boolean;
 };
 
-export async function fetchMyShiftApplications(page: number): Promise<MyShiftsPage> {
+/** Application status filter for per-diem picks. Omit / `all` returns every status. */
+export type MyShiftStatusFilter = 'all' | 'A' | 'P' | 'R';
+
+export async function fetchMyShiftApplications(
+  page: number,
+  options?: { status?: MyShiftStatusFilter },
+): Promise<MyShiftsPage> {
+  const query = [`page=${page}`];
+  const status = options?.status;
+  if (status && status !== 'all') {
+    query.push(`status=${encodeURIComponent(status)}`);
+  }
   const response = await professionalApiClient.get<PageResponse | MyShiftApplication[]>(
-    `/per_diem_job_applications/?page=${page}`,
+    `/per_diem_job_applications/?${query.join('&')}`,
   );
   if (!response.ok) {
     throw new Error(formatApiFailure(response, 'Unable to load your shifts.'));
@@ -45,9 +56,12 @@ export async function fetchMyShiftApplications(page: number): Promise<MyShiftsPa
 }
 
 export async function dropShiftApplication(applicationId: number): Promise<void> {
-  const response = await professionalApiClient.get(
-    `/per_diem_job_applications/${applicationId}/cancel_shift/`,
-  );
+  // Prefer POST for the mutation; fall back to GET for older server builds.
+  const url = `/per_diem_job_applications/${applicationId}/cancel_shift/`;
+  let response = await professionalApiClient.post(url);
+  if (!response.ok && (response.status === 405 || response.status === 404)) {
+    response = await professionalApiClient.get(url);
+  }
   if (!response.ok) {
     throw new Error(formatApiFailure(response, 'Unable to drop this shift.'));
   }

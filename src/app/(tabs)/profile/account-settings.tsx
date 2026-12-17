@@ -23,6 +23,8 @@ import {
   EditableProfileRecords,
   type EditableSection,
 } from '@/components/profile/EditableProfileRecords';
+import { IdCameraModal } from '@/components/ui/IdCameraModal';
+import { ImageSourceSheet } from '@/components/ui/ImageSourceSheet';
 import { FORM_PRIMARY, IconTextInput } from '@/components/ui/RegistrationFields';
 import { ScreenHeader, ScreenHeaderRefresh } from '@/components/ui/ScreenHeader';
 import { Skeleton, SkeletonLines } from '@/components/ui/Skeleton';
@@ -158,6 +160,8 @@ export default function AccountSettingsScreen() {
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoMessage, setPhotoMessage] = useState<string | null>(null);
   const [imageFailed, setImageFailed] = useState(false);
+  const [imageSourceVisible, setImageSourceVisible] = useState(false);
+  const [profileCameraVisible, setProfileCameraVisible] = useState(false);
 
   const [address, setAddress] = useState('');
   const [city, setCity] = useState('');
@@ -436,23 +440,52 @@ export default function AccountSettingsScreen() {
     }
   };
 
-  const pickPhoto = async () => {
+  const applyProfilePhotoAsset = (asset: {
+    uri: string;
+    fileName?: string | null;
+    mimeType?: string | null;
+    file?: File;
+  }) => {
+    setPhoto({
+      uri: asset.uri,
+      name: asset.fileName || 'profile-photo.jpg',
+      mimeType: asset.mimeType || 'image/jpeg',
+      file: asset.file,
+    });
+    setPhotoMessage(null);
+    setImageFailed(false);
+  };
+
+  const pickPhotoFromLibrary = async () => {
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (permission.status !== 'granted') {
+      setPhotoMessage('Photo library permission is required to choose a profile photo.');
+      return;
+    }
+    // No allowsEditing — Android crop activity can destroy MainActivity.
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
-      allowsEditing: true,
+      allowsEditing: false,
       quality: 0.8,
     });
-    if (!result.canceled) {
-      const asset = result.assets[0];
-      setPhoto({
-        uri: asset.uri,
-        name: asset.fileName || 'profile-photo.jpg',
-        mimeType: asset.mimeType,
-        file: asset.file,
-      });
-      setPhotoMessage(null);
-      setImageFailed(false);
+    if (!result.canceled && result.assets?.[0]) {
+      applyProfilePhotoAsset(result.assets[0]);
     }
+  };
+
+  // In-app camera only — never ImagePicker.launchCameraAsync (that kills MainActivity → splash).
+  const takeProfilePhoto = async () => {
+    const permission = await ImagePicker.requestCameraPermissionsAsync();
+    if (permission.status !== 'granted') {
+      setPhotoMessage('Camera permission is required to take a profile photo.');
+      return;
+    }
+    setProfileCameraVisible(true);
+  };
+
+  const pickPhoto = () => {
+    setPhotoMessage(null);
+    setImageSourceVisible(true);
   };
 
   const onSavePhoto = async () => {
@@ -565,10 +598,14 @@ export default function AccountSettingsScreen() {
             )}
           </View>
           <View style={styles.photoActions}>
-            <Pressable accessibilityRole="button" style={styles.secondaryButton} onPress={() => void pickPhoto()}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Upload or take profile photo"
+              style={styles.secondaryButton}
+              onPress={pickPhoto}>
               <MaterialIcons name="photo-camera" size={18} color={FORM_PRIMARY} />
               <Text style={styles.secondaryButtonText} numberOfLines={1}>
-                {photo ? 'Change photo' : 'Choose photo'}
+                {photo ? 'Change photo' : 'Upload or take photo'}
               </Text>
             </Pressable>
             <Pressable
@@ -893,6 +930,26 @@ export default function AccountSettingsScreen() {
           </View>
         </View>
       </Modal>
+
+      <ImageSourceSheet
+        visible={imageSourceVisible}
+        title="Add profile photo"
+        subtitle="Choose how you want to add your profile photo."
+        onClose={() => setImageSourceVisible(false)}
+        onTakePhoto={() => void takeProfilePhoto()}
+        onChooseLibrary={() => void pickPhotoFromLibrary()}
+      />
+      <IdCameraModal
+        visible={profileCameraVisible}
+        onClose={() => setProfileCameraVisible(false)}
+        onCaptured={(captured) => {
+          applyProfilePhotoAsset({
+            uri: captured.uri,
+            fileName: 'profile-photo.jpg',
+            mimeType: 'image/jpeg',
+          });
+        }}
+      />
     </SafeAreaView>
   );
 }
