@@ -1,15 +1,23 @@
 import { formatPunchClockTime, shiftCalendarDateKey } from '@/utils/shiftTime';
 
 describe('formatPunchClockTime', () => {
-  test('converts UTC ISO to Eastern wall clock', () => {
+  test('converts UTC ISO to Eastern wall clock (12-hour)', () => {
     // 2026-12-12 13:26:33 UTC = 08:26 EST
-    expect(formatPunchClockTime('2026-12-12T13:26:33.372160+00:00')).toBe('08:26');
-    expect(formatPunchClockTime('2026-12-12T20:48:17.000Z')).toBe('15:48');
+    expect(formatPunchClockTime('2026-12-12T13:26:33.372160+00:00', 'America/New_York')).toBe(
+      '8:26 am',
+    );
+    expect(formatPunchClockTime('2026-12-12T20:48:17.000Z', 'America/New_York')).toBe('3:48 pm');
   });
 
-  test('passes through bare HH:mm already localized by the API', () => {
-    expect(formatPunchClockTime('08:26')).toBe('08:26');
-    expect(formatPunchClockTime('15:48:17')).toBe('15:48');
+  test('converts UTC ISO to Pakistan wall clock for local DB', () => {
+    // 07:50 UTC = 12:50 Asia/Karachi
+    expect(formatPunchClockTime('2026-12-18T07:50:00.000Z', 'Asia/Karachi')).toBe('12:50 pm');
+  });
+
+  test('converts bare HH:mm from the API to 12-hour', () => {
+    expect(formatPunchClockTime('08:26')).toBe('8:26 am');
+    expect(formatPunchClockTime('15:48:17')).toBe('3:48 pm');
+    expect(formatPunchClockTime('00:05')).toBe('12:05 am');
   });
 
   test('returns empty for blank', () => {
@@ -24,6 +32,7 @@ describe('shiftCalendarDateKey', () => {
   });
 
   test('uses Eastern calendar day for UTC ISO', () => {
-    expect(shiftCalendarDateKey('2026-12-12T13:26:33.000Z')).toBe('2026-12-12');
+    expect(shiftCalendarDateKey('2026-12-12T13:26:33.000Z', 'America/New_York')).toBe('2026-12-12');
   });
 });
+

@@ -1,8 +1,16 @@
 import {
+  ACTIVE_SHIFT_IN_PROGRESS_MESSAGE,
+  chainDisplayPunchIn,
+  confirmShiftBreak,
   fetchTodayShifts,
-  isBreakDeductionEligible,
+  findActiveShiftOutsideGroup,
+  findOtherActiveShift,
+  groupConsecutiveTodayShifts,
+  isShiftInProgress,
   punchIn,
   punchOut,
+  type BreakConfirmation,
+  type ConsecutiveShiftGroup,
   type TodayShift,
 } from '@/api/shifts';
 import { fetchWorkCount, formatMoney, formatShiftTiming, formatWorkDate } from '@/api/work';
@@ -20,6 +28,7 @@ import {
 } from '@/utils/mutationConflict';
 import { formatFacilityAddress, openFacilityMap } from '@/utils/facilityLocation';
 import { getFreshShiftLocation, ShiftLocationError } from '@/utils/shift-location';
+import { formatPunchClockTime } from '@/utils/shiftTime';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
@@ -38,12 +47,17 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 type ConfirmAction = {
   shift: TodayShift;
   mode: 'start' | 'end';
+  chainCount?: number;
+  /** Never-started segments left in this chain (for Start copy). */
+  remainingToStart?: number;
+  /** Remaining consecutive segments still available after this end. */
+  remainingAfterEnd?: number;
 };
 
-type BreakPrompt = {
-  shift: TodayShift;
-  latitude: number;
-  longitude: number;
+type BreakQueueState = {
+  queue: BreakConfirmation[];
+  index: number;
+  busy: boolean;
 };
 
 export default function HomeScreen() {
@@ -56,7 +70,8 @@ export default function HomeScreen() {
   const [countsLoading, setCountsLoading] = useState(true);
   const [countsError, setCountsError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<ConfirmAction | null>(null);
-  const [breakPrompt, setBreakPrompt] = useState<BreakPrompt | null>(null);
+  const [breakQueue, setBreakQueue] = useState<BreakQueueState | null>(null);
+  const [breakError, setBreakError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{
     title: string;
     message: string;
@@ -64,7 +79,7 @@ export default function HomeScreen() {
   } | null>(null);
   const requestId = useRef(0);
   const actionBusy = useRef(false);
-  /** When true, runShiftAction left busy held for the break dialog. */
+  /** When true, runShiftAction left busy held for the break dialog queue. */
   const holdBusyForBreak = useRef(false);
   const countsRequestId = useRef(0);
   /** Local punch-in timestamps by application id (fallback before todayShifts refresh). */
@@ -124,8 +139,10 @@ export default function HomeScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      void loadShifts();
-      void loadCounts();
+      // Always hit the network so server handoff / auto punch-out run.
+      invalidateWorkListCache('today');
+      void loadShifts({ force: true });
+      void loadCounts({ force: true });
       return () => {
         requestId.current += 1;
         countsRequestId.current += 1;
@@ -139,76 +156,77 @@ export default function HomeScreen() {
     setBusyApplicationId(null);
   };
 
-  const dismissBreakPrompt = () => {
-    setBreakPrompt(null);
-    releaseBusy();
+  const refreshTodayShifts = async () => {
+    try {
+      const results = await fetchTodayShifts();
+      setShifts(results);
+      setWorkListCache('today', results);
+      return results;
+    } catch {
+      return null;
+    }
   };
 
-  const finishPunchOut = async (
-    prompt: BreakPrompt,
-    tookBreak: boolean,
-    options?: { alreadyBusy?: boolean },
-  ) => {
-    if (prompt.shift.shift === null) return;
-    if (!options?.alreadyBusy) {
-      // Break dialog keeps the action lock; allow its buttons through.
-      if (actionBusy.current && !holdBusyForBreak.current) return;
-      actionBusy.current = true;
-      setBusyApplicationId(prompt.shift.id);
+  const finishBreakQueue = () => {
+    setBreakQueue(null);
+    setBreakError(null);
+    releaseBusy();
+    invalidateWorkListCache('completed');
+    invalidateWorkListCache('shift_counts');
+    void loadCounts({ force: true });
+    setNotice({
+      title: 'Shift ended',
+      message: 'Your shifts have ended. Break choices were saved.',
+    });
+  };
+
+  const answerBreakConfirmation = async (tookBreak: boolean) => {
+    if (!breakQueue || breakQueue.busy) return;
+    const current = breakQueue.queue[breakQueue.index];
+    if (!current) {
+      finishBreakQueue();
+      return;
     }
-    holdBusyForBreak.current = false;
-    setBreakPrompt(null);
-    const breakEligible = isBreakDeductionEligible(
-      prompt.shift,
-      localPunchInAt.current[prompt.shift.id],
-    );
-    const applyBreak = tookBreak && breakEligible;
+    setBreakError(null);
+    setBreakQueue({ ...breakQueue, busy: true });
     try {
-      await punchOut(
-        prompt.shift.shift,
-        { latitude: prompt.latitude, longitude: prompt.longitude },
-        applyBreak,
-      );
-      delete localPunchInAt.current[prompt.shift.id];
-      try {
-        const results = await fetchTodayShifts();
-        setShifts(results);
-        setWorkListCache('today', results);
-      } catch {
-        // Punch-out succeeded; fall back to local removal if the refresh fails.
-        removeWorkItemFromCache('today', prompt.shift.id);
-        setShifts((current) => current.filter((item) => item.id !== prompt.shift.id));
+      await confirmShiftBreak(current.shift_id, tookBreak);
+      const nextIndex = breakQueue.index + 1;
+      if (nextIndex >= breakQueue.queue.length) {
+        finishBreakQueue();
+        return;
       }
-      invalidateWorkListCache('completed');
-      invalidateWorkListCache('shift_counts');
-      void loadCounts({ force: true });
-      setNotice({
-        title: 'Shift ended',
-        message: applyBreak
-          ? 'Your shift has ended. 30 minutes were deducted for your break.'
-          : breakEligible
-            ? 'Your shift has ended. No break time was deducted.'
-            : 'Your shift has ended.',
+      setBreakQueue({
+        queue: breakQueue.queue,
+        index: nextIndex,
+        busy: false,
       });
     } catch (actionError) {
-      const message = mutationConflictMessage(
-        actionError,
-        'Unable to end your shift. Please try again.',
-      );
-      setNotice({
-        title: actionError instanceof ShiftLocationError ? 'Location required' : 'Unable to end shift',
-        message,
-        canOpenSettings: actionError instanceof ShiftLocationError && actionError.canOpenSettings,
-      });
-    } finally {
+      // Keep the dialog open for retry, and clear the global Start/End lock
+      // so a failed save cannot freeze the home actions.
+      setBreakQueue({ ...breakQueue, busy: false });
       releaseBusy();
+      setBreakError(
+        mutationConflictMessage(
+          actionError,
+          'Unable to save your break choice. Please try again.',
+        ),
+      );
     }
   };
 
   const runShiftAction = async (shift: TodayShift, mode: 'start' | 'end') => {
     if (actionBusy.current) return;
-    if (mode === 'start' && shift.shift !== null) return;
-    if (mode === 'end' && (shift.shift === null || !Number.isInteger(shift.shift))) return;
+    if (mode === 'start' && isShiftInProgress(shift)) return;
+    if (mode === 'end' && !isShiftInProgress(shift)) return;
+
+    if (mode === 'start' && findOtherActiveShift(shifts, shift.id)) {
+      setNotice({
+        title: 'Shift already in progress',
+        message: ACTIVE_SHIFT_IN_PROGRESS_MESSAGE,
+      });
+      return;
+    }
 
     actionBusy.current = true;
     setBusyApplicationId(shift.id);
@@ -235,22 +253,42 @@ export default function HomeScreen() {
           message: 'Your location was verified and your shift has started. You can end it anytime while at the facility.',
         });
       } else {
-        const prompt = {
-          shift,
+        if (shift.shift === null) return;
+        const result = await punchOut(shift.shift, {
           latitude: location.latitude,
           longitude: location.longitude,
-        };
-        // Backend only deducts a 30-minute break when worked time is >= 6 hours.
-        if (
-          isBreakDeductionEligible(shift, localPunchInAt.current[shift.id])
-        ) {
-          // Keep busy until the break dialog finishes so Start/End cannot be double-tapped.
+        });
+        delete localPunchInAt.current[shift.id];
+        const refreshed = await refreshTodayShifts();
+        if (!refreshed) {
+          // Mark this segment completed locally; keep siblings so the chain card stays coherent.
+          setShifts((current) => {
+            const next = current.map((item) =>
+              item.id === shift.id
+                ? { ...item, shift: null, punch_in: item.punch_in ?? null }
+                : item,
+            );
+            setWorkListCache('today', next);
+            return next;
+          });
+          void loadShifts({ force: true });
+        }
+        if (result.pending_break_confirmations.length > 0) {
           holdBusyForBreak.current = true;
-          setBreakPrompt(prompt);
+          setBreakQueue({
+            queue: result.pending_break_confirmations,
+            index: 0,
+            busy: false,
+          });
           return;
         }
-        await finishPunchOut(prompt, false, { alreadyBusy: true });
-        return;
+        invalidateWorkListCache('completed');
+        invalidateWorkListCache('shift_counts');
+        void loadCounts({ force: true });
+        setNotice({
+          title: 'Shift ended',
+          message: result.message,
+        });
       }
     } catch (actionError) {
       holdBusyForBreak.current = false;
@@ -275,7 +313,7 @@ export default function HomeScreen() {
         canOpenSettings: actionError instanceof ShiftLocationError && actionError.canOpenSettings,
       });
     } finally {
-      // Break prompt owns the busy lock until finishPunchOut / dismiss.
+      // Break queue owns the busy lock until confirmations finish.
       if (holdBusyForBreak.current) return;
       actionBusy.current = false;
       setBusyApplicationId(null);
@@ -284,10 +322,45 @@ export default function HomeScreen() {
 
   const confirmShiftAction = (shift: TodayShift, mode: 'start' | 'end') => {
     if (actionBusy.current) return;
-    if (mode === 'start' && shift.shift !== null) return;
-    if (mode === 'end' && shift.shift === null) return;
+    if (mode === 'start' && isShiftInProgress(shift)) return;
+    if (mode === 'end' && !isShiftInProgress(shift)) return;
+    if (mode === 'start' && findOtherActiveShift(shifts, shift.id)) {
+      setNotice({
+        title: 'Shift already in progress',
+        message: ACTIVE_SHIFT_IN_PROGRESS_MESSAGE,
+      });
+      return;
+    }
     setConfirming({ shift, mode });
   };
+
+  const confirmGroupAction = (group: ConsecutiveShiftGroup, mode: 'start' | 'end') => {
+    const other = findOtherActiveShift(shifts, group.actionShift.id);
+    if (mode === 'start' && other) {
+      setNotice({
+        title: 'Shift already in progress',
+        message: ACTIVE_SHIFT_IN_PROGRESS_MESSAGE,
+      });
+      return;
+    }
+    const activeIndex = group.segments.findIndex((s) => s.id === group.actionShift.id);
+    const neverStartedAfter =
+      mode === 'end' && activeIndex >= 0
+        ? group.segments
+            .slice(activeIndex + 1)
+            .filter((s) => !isShiftInProgress(s) && !(typeof s.punch_in === 'string' && s.punch_in))
+            .length
+        : 0;
+    setConfirming({
+      shift: group.actionShift,
+      mode,
+      chainCount: group.chainCount,
+      remainingToStart: group.remainingToStart,
+      remainingAfterEnd: neverStartedAfter,
+    });
+  };
+
+  const shiftGroups = groupConsecutiveTodayShifts(shifts);
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -340,11 +413,15 @@ export default function HomeScreen() {
           </View>
         ) : (
           <View style={styles.shiftList}>
-            {shifts.map((shift) => {
-              const started = shift.shift !== null;
-              const busy = busyApplicationId === shift.id;
+            {shiftGroups.map((group) => {
+              const shift = group.actionShift;
+              const started = isShiftInProgress(shift);
+              const blockedByOther = !started && !!findActiveShiftOutsideGroup(shifts, group);
+              const busy = group.segments.some((s) => busyApplicationId === s.id);
+              // Consecutive card: always show the first segment's punch-in time.
+              const punchIn = chainDisplayPunchIn(group);
               return (
-                <View key={shift.id} style={styles.card}>
+                <View key={group.key} style={styles.card}>
                   <View style={styles.cardHeading}>
                     <View style={styles.facilityIcon}>
                       <MaterialIcons name="local-hospital" size={22} color={FORM_PRIMARY} />
@@ -357,6 +434,13 @@ export default function HomeScreen() {
                         <Text style={styles.facilityNameLink}>{shift.facility}</Text>
                       </Pressable>
                       <Text style={styles.position}>{shift.position}</Text>
+                      {group.isChain ? (
+                        <Text style={styles.chainHint}>
+                          {group.remainingToStart > 1
+                            ? `Includes ${group.chainCount} consecutive shifts — end early to start the next yourself, or stay clocked in and the next starts at its scheduled time`
+                            : `Includes ${group.chainCount} consecutive shifts — start the next segment when you are ready`}
+                        </Text>
+                      ) : null}
                       {formatFacilityAddress(shift.facility_location) ? (
                         <Pressable
                           accessibilityRole="link"
@@ -372,7 +456,7 @@ export default function HomeScreen() {
                     <MaterialIcons name="event" size={18} color="#667085" />
                     <Text style={styles.detailText}>{formatWorkDate(shift.start_date)}</Text>
                     <MaterialIcons name="schedule" size={18} color="#667085" />
-                    <Text style={styles.detailText}>{formatShiftTiming(shift.timing)}</Text>
+                    <Text style={styles.detailText}>{group.combinedTiming}</Text>
                   </View>
                   <View style={styles.detailRow}>
                     <MaterialIcons name="place" size={18} color="#667085" />
@@ -383,28 +467,43 @@ export default function HomeScreen() {
                     <>
                       <View style={styles.startedBadge}>
                         <MaterialIcons name="check-circle" size={19} color="#067647" />
-                        <Text style={styles.startedText}>Shift in progress</Text>
+                        <Text style={styles.startedText}>
+                          {formatPunchClockTime(punchIn)
+                            ? `Started ${formatPunchClockTime(punchIn)}`
+                            : 'Shift in progress'}
+                        </Text>
                       </View>
                       <Pressable
                         accessibilityRole="button"
                         style={[styles.endButton, busy && styles.disabled]}
-                        onPress={() => confirmShiftAction(shift, 'end')}
+                        onPress={() => confirmGroupAction(group, 'end')}
                         disabled={busyApplicationId !== null}>
                         {busy
                           ? <ActivityIndicator color="#fff" />
-                          : <Text style={styles.startButtonText}>End Shift</Text>}
+                          : (
+                            <Text style={styles.startButtonText}>End Shift</Text>
+                          )}
                       </Pressable>
                     </>
                   ) : (
-                    <Pressable
-                      accessibilityRole="button"
-                      style={[styles.startButton, busy && styles.disabled]}
-                      onPress={() => confirmShiftAction(shift, 'start')}
-                      disabled={busyApplicationId !== null}>
-                      {busy
-                        ? <ActivityIndicator color="#fff" />
-                        : <Text style={styles.startButtonText}>Start Shift</Text>}
-                    </Pressable>
+                    <>
+                      {blockedByOther ? (
+                        <Text style={styles.blockedHint}>
+                          End your active shift before starting this one.
+                        </Text>
+                      ) : null}
+                      <Pressable
+                        accessibilityRole="button"
+                        style={[styles.startButton, (busy || blockedByOther) && styles.disabled]}
+                        onPress={() => confirmGroupAction(group, 'start')}
+                        disabled={busyApplicationId !== null || blockedByOther}>
+                        {busy
+                          ? <ActivityIndicator color="#fff" />
+                          : (
+                            <Text style={styles.startButtonText}>Start Shift</Text>
+                          )}
+                      </Pressable>
+                    </>
                   )}
                 </View>
               );
@@ -460,13 +559,10 @@ export default function HomeScreen() {
       <Modal
         transparent
         animationType="fade"
-        visible={confirming !== null || breakPrompt !== null || notice !== null}
+        visible={confirming !== null || breakQueue !== null || notice !== null}
         onRequestClose={() => {
           if (confirming && actionBusy.current) return;
-          if (breakPrompt) {
-            dismissBreakPrompt();
-            return;
-          }
+          if (breakQueue) return;
           setConfirming(null);
           setNotice(null);
         }}>
@@ -477,8 +573,8 @@ export default function HomeScreen() {
             style={StyleSheet.absoluteFill}
             onPress={() => {
               if (confirming && actionBusy.current) return;
-              if (breakPrompt) {
-                dismissBreakPrompt();
+              if (breakQueue) {
+                // Must answer each break dialog; dismissing skips remaining only after confirm.
                 return;
               }
               setConfirming(null);
@@ -490,7 +586,11 @@ export default function HomeScreen() {
               <>
                 <View style={styles.dialogHeader}>
                   <Text style={styles.dialogTitle}>
-                    {confirming.mode === 'start' ? 'Start this shift?' : 'End this shift?'}
+                    {confirming.mode === 'start'
+                      ? (confirming.remainingToStart && confirming.remainingToStart > 1
+                        ? 'Start first shift?'
+                        : 'Start this shift?')
+                      : 'End this shift?'}
                   </Text>
                   <Pressable
                     accessibilityRole="button"
@@ -503,8 +603,12 @@ export default function HomeScreen() {
                 </View>
                 <Text style={styles.dialogMessage}>
                   {confirming.mode === 'start'
-                    ? `Location access is required. We’ll confirm you’re at ${confirming.shift.facility} before starting, even if the scheduled time hasn’t begun yet.`
-                    : `Location access is required. We’ll confirm you’re still at ${confirming.shift.facility} before ending this shift.`}
+                    ? confirming.remainingToStart && confirming.remainingToStart > 1
+                      ? `We’ll start the first of ${confirming.remainingToStart} consecutive shifts at ${confirming.shift.facility} (location required). End this segment when finished to leave later ones for you to start, or stay clocked in and the next segment starts automatically at its scheduled time.`
+                      : `We’ll confirm you’re at ${confirming.shift.facility} before starting (location required).`
+                    : confirming.remainingAfterEnd && confirming.remainingAfterEnd > 0
+                      ? `Ending closes only this segment (location required). ${confirming.remainingAfterEnd} more consecutive shift${confirming.remainingAfterEnd === 1 ? '' : 's'} will stay available for you to start manually. If you stay clocked in until the next window, the next segment starts automatically.`
+                      : `We’ll confirm you’re still at ${confirming.shift.facility} before ending (location required).`}
                 </Text>
                 <View style={styles.dialogActions}>
                   <Pressable
@@ -527,33 +631,40 @@ export default function HomeScreen() {
                   </Pressable>
                 </View>
               </>
-            ) : breakPrompt ? (
+            ) : breakQueue ? (
               <>
                 <View style={styles.dialogHeader}>
-                  <Text style={styles.dialogTitle}>Break time</Text>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Close"
-                    hitSlop={8}
-                    onPress={dismissBreakPrompt}>
-                    <MaterialIcons name="close" size={22} color="#667085" />
-                  </Pressable>
+                  <Text style={styles.dialogTitle}>
+                    Break time ({breakQueue.index + 1} of {breakQueue.queue.length})
+                  </Text>
                 </View>
                 <Text style={styles.dialogMessage}>
-                  A 30-minute break will be deducted from your paid shift time. If you did not take a break, choose the option on the left.
+                  {breakQueue.queue[breakQueue.index]?.label
+                    ?? '30 minutes will be deducted from this shift.'}
+                  {'\n\n'}
+                  If you did not take a break on this shift, choose the option on the left.
                 </Text>
+                {breakError ? (
+                  <Text style={styles.breakErrorText}>{breakError}</Text>
+                ) : null}
                 <View style={styles.breakActions}>
                   <Pressable
                     accessibilityRole="button"
-                    style={styles.noBreakButton}
-                    onPress={() => void finishPunchOut(breakPrompt, false, { alreadyBusy: true })}>
-                    <Text style={styles.noBreakButtonText}>I didn’t take a break</Text>
+                    style={[styles.noBreakButton, breakQueue.busy && styles.disabled]}
+                    disabled={breakQueue.busy}
+                    onPress={() => void answerBreakConfirmation(false)}>
+                    {breakQueue.busy
+                      ? <ActivityIndicator color={FORM_PRIMARY} />
+                      : <Text style={styles.noBreakButtonText}>I didn’t take a break</Text>}
                   </Pressable>
                   <Pressable
                     accessibilityRole="button"
-                    style={styles.confirmButton}
-                    onPress={() => void finishPunchOut(breakPrompt, true, { alreadyBusy: true })}>
-                    <Text style={styles.confirmButtonText}>OK</Text>
+                    style={[styles.confirmButton, breakQueue.busy && styles.disabled]}
+                    disabled={breakQueue.busy}
+                    onPress={() => void answerBreakConfirmation(true)}>
+                    {breakQueue.busy
+                      ? <ActivityIndicator color="#fff" />
+                      : <Text style={styles.confirmButtonText}>OK</Text>}
                   </Pressable>
                 </View>
               </>
@@ -658,10 +769,13 @@ const styles = StyleSheet.create({
   startButtonText: { color: '#fff', fontSize: 15, fontWeight: '700' },
   startedBadge: { minHeight: 42, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, borderRadius: 9, backgroundColor: '#ecfdf3' },
   startedText: { color: '#067647', fontSize: 14, fontWeight: '700' },
+  chainHint: { color: FORM_PRIMARY, fontSize: 12, fontWeight: '600' },
+  blockedHint: { color: '#b54708', fontSize: 13, lineHeight: 18, fontWeight: '600' },
   statePanel: { minHeight: 190, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 12, borderRadius: 14, backgroundColor: '#fff', borderWidth: 1, borderColor: '#e7edf3' },
   emptyTitle: { color: '#344054', fontSize: 15, fontWeight: '600', textAlign: 'center' },
   mutedText: { color: '#667085', fontSize: 14, textAlign: 'center' },
   errorText: { color: '#b42318', fontSize: 14, textAlign: 'center' },
+  breakErrorText: { color: '#b42318', fontSize: 13, lineHeight: 18, fontWeight: '600' },
   retryText: { padding: 8, color: FORM_PRIMARY, fontSize: 14, fontWeight: '700' },
   disabled: { opacity: 0.6 },
   modalOverlay: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, backgroundColor: 'rgba(16, 24, 40, 0.55)' },

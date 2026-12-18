@@ -1,10 +1,14 @@
 import * as Location from 'expo-location';
 import { Platform } from 'react-native';
 
-/** Match the server geofence radius; reject only clearly unusable readings. */
-const MAX_ACCURACY_METERS = Platform.OS === 'web' ? 250 : 100;
-const MAX_LOCATION_AGE_MS = 45_000;
-const LOCATION_TIMEOUT_MS = 25_000;
+/**
+ * Client-side accuracy gate (meters). This is NOT the facility geofence —
+ * the backend still enforces SHIFT_GEOFENCE_RADIUS_METERS. Fused GPS often
+ * reports 100–400m indoors; rejecting those blocked punch-in/out entirely.
+ */
+const MAX_ACCURACY_METERS = 300;
+const MAX_LOCATION_AGE_MS = 60_000;
+const LOCATION_TIMEOUT_MS = 60_000;
 
 export class ShiftLocationError extends Error {
   constructor(
@@ -16,26 +20,38 @@ export class ShiftLocationError extends Error {
   }
 }
 
-function isUsableReading(location: Location.LocationObject) {
-  const { latitude, longitude, accuracy } = location.coords;
-  if (
-    !Number.isFinite(latitude)
-    || !Number.isFinite(longitude)
-    || latitude < -90
-    || latitude > 90
-    || longitude < -180
-    || longitude > 180
-  ) {
-    return false;
-  }
+function isValidCoords(location: Location.LocationObject) {
+  const { latitude, longitude } = location.coords;
+  return (
+    Number.isFinite(latitude)
+    && Number.isFinite(longitude)
+    && latitude >= -90
+    && latitude <= 90
+    && longitude >= -180
+    && longitude <= 180
+  );
+}
 
+function isFresh(location: Location.LocationObject) {
   const age = Date.now() - location.timestamp;
-  // Clock skew can produce a tiny negative age; treat that as fresh.
-  if (age > MAX_LOCATION_AGE_MS) return false;
+  return age <= MAX_LOCATION_AGE_MS;
+}
 
+function isAccurateEnough(location: Location.LocationObject) {
+  const { accuracy } = location.coords;
   // Missing accuracy is common on web / some devices — let the backend geofence decide.
   if (accuracy == null || !Number.isFinite(accuracy)) return true;
   return accuracy <= MAX_ACCURACY_METERS;
+}
+
+function isUsableReading(location: Location.LocationObject) {
+  return isValidCoords(location) && isFresh(location) && isAccurateEnough(location);
+}
+
+function readingRank(location: Location.LocationObject): number {
+  const { accuracy } = location.coords;
+  if (accuracy == null || !Number.isFinite(accuracy)) return 9999;
+  return accuracy;
 }
 
 async function readCurrentPosition(): Promise<Location.LocationObject> {
@@ -43,7 +59,8 @@ async function readCurrentPosition(): Promise<Location.LocationObject> {
   try {
     return await Promise.race([
       Location.getCurrentPositionAsync({
-        accuracy: Platform.OS === 'web' ? Location.Accuracy.High : Location.Accuracy.Highest,
+        // High is faster/more reliable than Highest on many Android devices.
+        accuracy: Location.Accuracy.High,
         mayShowUserSettingsDialog: true,
       }),
       new Promise<never>((_, reject) => {
@@ -56,6 +73,63 @@ async function readCurrentPosition(): Promise<Location.LocationObject> {
   } finally {
     if (timeout) clearTimeout(timeout);
   }
+}
+
+/**
+ * A one-time request can resolve with Android's most recent fused-location
+ * result before the GPS has had time to improve it. Keep listening briefly
+ * when that happens, and use the first usable fix — or the best reading we saw.
+ */
+function waitForUsablePosition(): Promise<Location.LocationObject> {
+  return new Promise((resolve, reject) => {
+    let subscription: Location.LocationSubscription | null = null;
+    let finished = false;
+    let best: Location.LocationObject | null = null;
+
+    const finish = (callback: () => void) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timeout);
+      subscription?.remove();
+      callback();
+    };
+
+    const timeout = setTimeout(() => {
+      finish(() => {
+        if (best && isValidCoords(best)) {
+          resolve(best);
+          return;
+        }
+        reject(new ShiftLocationError(
+          'Could not get an accurate GPS reading in time. Move to an open area and try again.',
+        ));
+      });
+    }, LOCATION_TIMEOUT_MS);
+
+    Location.watchPositionAsync(
+      {
+        accuracy: Location.Accuracy.High,
+        timeInterval: 1_000,
+        distanceInterval: 0,
+        mayShowUserSettingsDialog: true,
+      },
+      (location) => {
+        if (!isValidCoords(location) || !isFresh(location)) return;
+        if (!best || readingRank(location) < readingRank(best)) {
+          best = location;
+        }
+        if (isUsableReading(location)) {
+          finish(() => resolve(location));
+        }
+      },
+    ).then((nextSubscription) => {
+      subscription = nextSubscription;
+      // The timeout may have fired while the subscription was being created.
+      if (finished) subscription.remove();
+    }).catch((error) => {
+      finish(() => reject(error));
+    });
+  });
 }
 
 export async function getFreshShiftLocation(): Promise<Location.LocationObjectCoords> {
@@ -75,28 +149,27 @@ export async function getFreshShiftLocation(): Promise<Location.LocationObjectCo
     );
   }
 
-  let lastError: Error | null = null;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      const location = await readCurrentPosition();
-      if (isUsableReading(location)) {
+  try {
+    const location = await readCurrentPosition();
+    if (isUsableReading(location)) return location.coords;
+    // Keep a mediocre one-shot as fallback if the watch also struggles.
+    if (isValidCoords(location) && isFresh(location)) {
+      try {
+        return (await waitForUsablePosition()).coords;
+      } catch {
         return location.coords;
       }
-      lastError = new ShiftLocationError(
-        'Your GPS reading is too old or inaccurate to verify this shift. Move to an open area and try again.',
-      );
-    } catch (locationError) {
-      if (locationError instanceof ShiftLocationError) {
-        lastError = locationError;
-      } else {
-        lastError = new ShiftLocationError(
-          'Unable to get your current location. Check location services and try again.',
-        );
-      }
     }
+  } catch {
+    // A failed one-time request is followed by a foreground GPS watch below.
   }
 
-  throw lastError ?? new ShiftLocationError(
-    'Unable to get your current location. Check location services and try again.',
-  );
+  try {
+    return (await waitForUsablePosition()).coords;
+  } catch (locationError) {
+    if (locationError instanceof ShiftLocationError) throw locationError;
+    throw new ShiftLocationError(
+      'Unable to get your current location. Check location services and try again.',
+    );
+  }
 }
